@@ -45,6 +45,7 @@ if _cookies_b64 and not os.environ.get('INSTAGRAM_COOKIES_FILE'):
 
 # Importar utilidades y extractores
 from common.cookies_util import combined_cookies_file, save_cookie_file
+from common import share_video
 from instagram.insta_extractor import InstagramExtractor
 from linkedin.linkedin_extractor import LinkedInExtractor
 from x.x_extractor import XExtractor
@@ -344,6 +345,7 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
                 thread = threading.Thread(
                     target=self.process_download_task,
                     args=(task_id, url, filename, download_mode),
+                    kwargs={'for_share': params.get('share', [''])[0] == '1'},
                 )
                 thread.daemon = True
                 thread.start()
@@ -412,7 +414,7 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
             logger.error(f"Error en do_GET: {str(e)}")
             self.send_error(500)
 
-    def process_download_task(self, task_id, url, filename, download_mode):
+    def process_download_task(self, task_id, url, filename, download_mode, for_share=False):
         temp_dir = "temp_downloads"
         if not os.path.exists(temp_dir):
             os.makedirs(temp_dir)
@@ -454,6 +456,19 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
                 if d['status'] == 'started':
                     download_tasks[task_id]['status'] = 'processing'
                     download_tasks[task_id]['progress'] = 0
+
+            def is_cancelled():
+                return download_tasks.get(task_id, {}).get('status') == 'cancelled'
+
+            def lighten(path):
+                """Para compartir se entrega una versión liviana (ver share_video)."""
+                if not for_share:
+                    return path
+                if is_cancelled():
+                    raise Exception('DownloadCancelled')
+                download_tasks[task_id].update(status='compressing', progress=0)
+                return share_video.make_share_version(
+                    path, lambda p: download_tasks[task_id].update(progress=p), is_cancelled)
 
             # ------------------------------------------------------------------
             # Gallery Download Logic (JSON List of URLs)
@@ -569,6 +584,8 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
                     }],
                     # 'postprocessor_args': {'ffmpeg': ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k']} # REMOVED FOR SPEED
                 }
+                if for_share:
+                    ydl_opts['format_sort'] = share_video.FORMAT_SORT
                 
                 try:
                     with YoutubeDL(ydl_opts) as ydl:
@@ -584,7 +601,7 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
                      if files: final_path = os.path.join(temp_dir, files[0])
                 
                 if os.path.exists(final_path):
-                     download_tasks[task_id]['file_path'] = final_path
+                     download_tasks[task_id]['file_path'] = lighten(final_path)
                      download_tasks[task_id]['status'] = 'completed'
                      download_tasks[task_id]['progress'] = 100
                 else:
@@ -646,7 +663,7 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
                                 if total_length:
                                     download_tasks[task_id]['progress'] = int(dl * 100 / int(total_length))
                     
-                    download_tasks[task_id]['file_path'] = final_path
+                    download_tasks[task_id]['file_path'] = lighten(final_path)
                     download_tasks[task_id]['status'] = 'completed'
             else:
                 raise ValueError(f"Unsupported download mode: {download_mode}")

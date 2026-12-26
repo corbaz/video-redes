@@ -1,0 +1,134 @@
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import imageio_ffmpeg
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import server
+from common import share_video
+from common.share_video import make_share_version, probe, target_kbps
+
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+
+
+class ScratchTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch, ignore_errors=True)
+
+    def clip(self, name, size, codec="libx264", kbps=4000, audio=True):
+        path = self.scratch / name
+        cmd = [FFMPEG, "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30:duration=2"]
+        if audio:
+            cmd += ["-f", "lavfi", "-i", "sine=duration=2", "-c:a", "aac"]
+        cmd += ["-c:v", codec, "-b:v", f"{kbps}k", "-pix_fmt", "yuv420p"]
+        cmd += ["-preset", "ultrafast"] if codec == "libx264" else []
+        subprocess.run(cmd + [str(path)], check=True, timeout=60)
+        return path
+
+
+class ShareVersionTests(ScratchTests):
+    def test_a_heavy_vertical_video_becomes_a_lighter_720p_h264(self):
+        source = self.clip("in.mp4", "1080x1920", kbps=12000)
+        before, seen = source.stat().st_size, []
+        result = Path(make_share_version(str(source), on_progress=seen.append))
+        info = probe(str(result))
+        self.assertEqual((info["width"], info["height"], info["vcodec"], info["acodec"]), (720, 1280, "h264", "aac"))
+        self.assertLess(result.stat().st_size, before / 2)
+        self.assertAlmostEqual(info["duration"], 2, delta=0.2)
+        self.assertFalse(source.exists(), "the original temporary file must not be left behind")
+        self.assertTrue(seen and all(0 <= p <= 100 for p in seen))
+
+    def test_a_horizontal_video_is_limited_by_its_height(self):
+        info = probe(make_share_version(str(self.clip("in.mp4", "1920x1080", kbps=12000))))
+        self.assertEqual((info["width"], info["height"]), (1280, 720))
+
+    def test_a_light_video_in_another_codec_is_converted_without_enlarging_it(self):
+        # Many apps cannot play the source codec, whatever its size.
+        info = probe(make_share_version(str(self.clip("in.mp4", "362x640", codec="mpeg4", kbps=300))))
+        self.assertEqual((info["width"], info["height"], info["vcodec"]), (362, 640, "h264"))
+
+    def test_a_video_without_audio_is_converted(self):
+        info = probe(make_share_version(str(self.clip("in.mp4", "1080x1920", audio=False))))
+        self.assertEqual((info["vcodec"], info["acodec"]), ("h264", None))
+
+    def test_a_video_that_is_already_light_is_left_untouched(self):
+        source = self.clip("in.mp4", "720x1280", kbps=600)
+        content = source.read_bytes()
+        self.assertEqual(make_share_version(str(source)), str(source))
+        self.assertEqual(source.read_bytes(), content)
+
+    def test_a_failed_conversion_keeps_the_original(self):
+        source = self.scratch / "broken.mp4"
+        source.write_bytes(b"not a video")
+        self.assertEqual(make_share_version(str(source)), str(source))
+        with mock.patch.object(share_video, "_video_args", return_value=["-c:v", "no_such_encoder"]):
+            clip = self.clip("in.mp4", "1080x1920")
+            self.assertEqual(make_share_version(str(clip)), str(clip))
+        self.assertEqual(sorted(p.name for p in self.scratch.iterdir()), ["broken.mp4", "in.mp4"])
+
+    def test_cancelling_stops_the_conversion_and_leaves_no_files(self):
+        source = self.clip("in.mp4", "1080x1920")
+        with self.assertRaisesRegex(Exception, "^DownloadCancelled$"):
+            make_share_version(str(source), is_cancelled=lambda: True)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_long_videos_lower_the_bitrate_to_fit_and_very_long_ones_are_not_converted(self):
+        self.assertEqual(target_kbps(154), 1000)
+        ten_minutes = target_kbps(600)
+        self.assertLess(ten_minutes, 1000)
+        self.assertLess((ten_minutes + 96) * 1000 / 8 * 600, 50 * 1024 * 1024)
+        self.assertIsNone(target_kbps(3600))
+
+
+class ShareTaskTests(ScratchTests):
+    """process_download_task with a fake yt-dlp that writes a local clip."""
+
+    def run_task(self, **kwargs):
+        clip, seen = self.clip("source.mp4", "1080x1920", kbps=12000), {}
+
+        class FakeYoutubeDL:
+            def __init__(self, opts):
+                seen.update(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def download(self, _urls):
+                shutil.copy(clip, seen["outtmpl"].replace("%(ext)s", "mp4"))
+
+        task = {"status": "starting", "progress": 0, "file_path": None, "filename": "a.mp4", "error": None}
+        cwd = os.getcwd()
+        os.chdir(self.scratch)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.object(server, "YoutubeDL", FakeYoutubeDL), mock.patch.dict(server.download_tasks, {"t": task}):
+            handler = object.__new__(server.VideoDownloaderHandler)
+            handler.process_download_task("t", "https://www.facebook.com/reel/1", "a.mp4", "source", **kwargs)
+        return task, seen, clip
+
+    def test_download_keeps_the_best_quality_untouched(self):
+        task, opts, clip = self.run_task()
+        self.assertEqual((task["status"], task["progress"], task["error"]), ("completed", 100, None))
+        self.assertEqual(Path(task["file_path"]).read_bytes(), clip.read_bytes())
+        self.assertNotIn("format_sort", opts)
+
+    def test_share_asks_for_720p_and_delivers_the_light_version(self):
+        task, opts, clip = self.run_task(for_share=True)
+        self.assertEqual((task["status"], task["progress"], task["error"]), ("completed", 100, None))
+        self.assertEqual(opts["format_sort"][0], "res:720")
+        self.assertEqual(probe(task["file_path"])["width"], 720)
+        self.assertLess(os.path.getsize(task["file_path"]), clip.stat().st_size / 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
