@@ -55,7 +55,7 @@ Componentes:
   - LinkedIn: Detecta si es video o galería. Si es galería, descarga imágenes secuencialmente (img-1, img-2...).
   - Archivos ZIP: Empaquetado automático para descargas múltiples.
 - **Nombres de Archivo Unificados**: Todas las descargas siguen el formato `plataforma_titulo_aa-mm-dd_hh-mm-ss.ext` con hora de Buenos Aires, así dos descargas no se pisan (ej. `instagram_Mar_del_Plata_Drone_26-07-02_14-35-08.mp4`). Generado por `buildFilename()` en `src/common/card.js`.
-- **Compartir liviano**: el botón **Compartir** prepara un MP4 H.264 de hasta 720p y unos 1000 kb/s, compatible con las redes y por debajo de los 50 MB que admite Chrome. **Descargar** sigue bajando la mejor calidad. Los videos de más de unos 13 minutos no se convierten; si además superan los 50 MB, se descargan y la web avisa el motivo.
+- **Compartir liviano**: el botón **Compartir** prepara un MP4 H.264 de hasta 720p y unos 1000 kb/s, compatible con las redes y por debajo de los 50 MB que admite Chrome. **Descargar** sigue bajando la mejor calidad. Los videos de más de unos 13 minutos no se convierten; si además superan los 50 MB, se descargan y la web avisa el motivo. Detalle en [Compartir en redes](#-compartir-en-redes).
 - **Autenticación con Cookies (Instagram)**: Soporte para archivo de cookies Netscape en `cookies/www.instagram.com_cookies.txt` (o variable de entorno `INSTAGRAM_COOKIES_FILE`). Necesario porque Instagram exige login para la mayoría de los reels. Exportar con la extensión "Get cookies.txt LOCALLY". El directorio `cookies/` está en `.gitignore`.
 - **Interfaz Responsiva**: Diseño moderno, adaptable a móviles y escritorio.
 - **Logging Detallado**: Información completa de resolución, bitrate y errores en consola.
@@ -122,6 +122,10 @@ c:\www\video-redes\
 ├── cookies/                      # (no versionado) *.txt de la extensión; se combinan solos
 ├── home_tunnel.py                # Backend residencial: túnel Cloudflare + registro en Railway
 ├── tunnel.bat                    # Un clic: app local + túnel (para usar tu PC de backend)
+├── tunnel-status.bat             # Muestra si la app y el túnel están andando
+├── tunnel-off.bat                # Apaga la app y el túnel, y avisa si no pudo
+├── video-redes.ico               # Ícono del acceso directo para encender
+├── video-redes-off.ico           # Ícono del acceso directo para apagar
 ├── index.html                    # Frontend principal
 ├── p.ps1                         # Script de inicio rápido (PowerShell)
 ├── p.bat                         # Script de inicio rápido (CMD, activa .venv)
@@ -222,6 +226,10 @@ sequenceDiagram
     else mode = gallery
         S->>S: Empaquetar en ZIP
     end
+    opt Botón "Compartir" (share=1)
+        S->>F: Aligerar a 720p H.264
+        F-->>S: MP4 liviano (o el original si no se pudo)
+    end
     loop Progreso
         B->>S: GET /api/download_status
         S-->>B: {progress: 45%}
@@ -241,7 +249,7 @@ sequenceDiagram
 | `/` | Servir index.html |
 | `/api/download_start?url=...&filename=...` | Iniciar tarea de descarga (con `share=1` entrega la versión liviana para compartir) |
 | `/api/download_cancel?id=task_id` | Cancelar descarga |
-| `/api/download_status?id=task_id` | Consultar estado |
+| `/api/download_status?id=task_id` | Consultar estado: `starting`, `downloading`, `processing`, `compressing` (aligerando para compartir), `completed`, `error` o `cancelled` |
 | `/api/download_file?id=task_id` | Descargar archivo completado (`&inline=1` lo sirve para reproducir en vez de bajar; soporta Range/206 para adelantar) |
 | `/api/download?url=...&filename=...` | Descarga directa legacy |
 | `/admin/cookies` | Panel para adjuntar los `.txt` de cookies de cualquier red o pegar la de Instagram (requiere ADMIN_SECRET) |
@@ -365,15 +373,31 @@ ADMIN_SECRET=tu_clave
 Si falta, la ventana del túnel la pide al arrancar. La app local queda en el
 puerto **8001** para no chocar con otros proyectos que usan el 8000; para usar
 otro, definir `PORT` antes de ejecutar `tunnel.bat`, `tunnel-status.bat` y
-`tunnel-off.bat`. Este último apaga la app y el túnel sin tocar otros programas.
+`tunnel-off.bat`.
+
+**Encender, consultar y apagar:**
+
+| Archivo | Qué hace |
+|---|---|
+| `tunnel.bat` | Enciende la app local y el túnel |
+| `tunnel-status.bat` | Muestra si están andando |
+| `tunnel-off.bat` | Apaga los dos sin tocar otros programas |
+
+`tunnel-off.bat` termina con **"Listo"** cuando comprobó que no quedó nada abierto.
+Si dice **"ATENCION"**, no pudo confirmarlo y el túnel puede seguir abierto:
+ejecútalo como administrador o reinicia la PC.
+
+**Accesos directos en el escritorio (opcional):** crea uno a `tunnel.bat` con el
+ícono `video-redes.ico` y otro a `tunnel-off.bat` con `video-redes-off.ico`
+(clic derecho → Propiedades → Cambiar icono).
 
 ### 4. Usar la Aplicación
 
 1. Abre tu navegador en `http://localhost:8000` (`http://localhost:8001` si usaste `tunnel.bat`) o en la URL de Railway
 2. Pega el enlace de la red social
-3. El sistema detectará automáticamente la plataforma
-4. Haz clic en **"Buscar"** para ver la vista previa
-5. Haz clic en la tarjeta para descargar
+3. El sistema detecta la plataforma y muestra la vista previa
+4. Haz clic en la tarjeta para reproducir el video ahí mismo
+5. Usa **Descargar** para bajar la mejor calidad, o **Compartir** para enviar una versión liviana
 
 ### Cookies (para contenido con login)
 
@@ -473,6 +497,32 @@ un spinner discreto sobre la miniatura mientras se prepara el archivo.
 > **Limitación conocida:** yt-dlp puede devolver el video en **AV1**. Chrome y Edge
 > lo reproducen sin problema; Safari viejo y algunos iOS no. En esos casos el
 > archivo se descarga bien igual, pero el reproductor inline puede quedar en negro.
+
+---
+
+## 📤 Compartir en redes
+
+**Descargar** y **Compartir** entregan archivos distintos:
+
+| | Descargar | Compartir |
+|---|---|---|
+| Calidad | La mejor disponible | Hasta 720p, unos 1000 kb/s |
+| Formato | El que entregue la red | MP4 H.264 + AAC |
+| Peso de un reel de 2:34 | 56,5 MB | 20,2 MB |
+
+**Por qué hace falta otra versión:** Chrome rechaza compartir archivos de más de
+50 MB, y varias apps no reproducen AV1, un formato que Facebook usa en parte de sus
+videos.
+
+**Cómo decide el servidor** (`src/common/share_video.py`):
+
+- Si el video ya es liviano y compatible, lo entrega sin convertir.
+- Convierte hasta dos videos a la vez. Si uno espera su turno más de 3 minutos, o si
+  la conversión pasa 60 segundos sin avanzar, entrega el original.
+- En videos largos baja el bitrate para no pasar de 50 MB. A partir de unos 13
+  minutos se vería muy mal, así que entrega el original.
+- Si el archivo final supera los 50 MB, la web lo descarga y explica el motivo.
+- Cancelar detiene la conversión, o la espera, y borra los archivos temporales.
 
 ---
 
@@ -577,6 +627,14 @@ Cadena de extracción (resto de los enlaces, sin cambios):
 ---
 
 ## 🆘 Solución de Problemas Comunes
+
+### Mensaje: "Servidor apagado"
+- **Causa**: Ese contenido (Threads, historias, o Instagram/Facebook con login) lo resuelve la PC de casa, y el túnel no está abierto.
+- **Solución**: En esa PC, abrir `tunnel.bat` y dejar abiertas sus ventanas. El resto de las redes funciona sin la PC.
+
+### Mensaje: "Video muy pesado para compartir"
+- **Causa**: El archivo supera los 50 MB que admite el navegador. Pasa con videos de más de unos 13 minutos, o si el servidor no pudo aligerarlo.
+- **Solución**: El video ya quedó en la carpeta de Descargas; se puede enviar desde ahí.
 
 ### Error: "Instagram exige iniciar sesión" / "empty media response"
 - **Causa**: Instagram exige login para la mayoría de los reels (comportamiento desde 2026). No es un bug de la app.
@@ -693,11 +751,13 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
   antes de abrirlo con el navegador (`src/common/url_guard.py`).
 - **Compartir ya no falla con videos pesados:** se comparte una versión liviana de 720p
   (`src/common/share_video.py`). Antes, un video de más de 50 MB se rechazaba con un
-  mensaje que culpaba al navegador.
+  mensaje que culpaba al navegador. Si la conversión se traba o no hay turno, se
+  entrega el original en vez de quedar esperando.
 - **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app y avisa si no pudo; antes podía
   cerrar otro programa que hubiera heredado el número de proceso, o túneles de otros proyectos.
 - **Tests:** `facebook_story_checks.py`, `threads_checks.py`, `home_tunnel_checks.py`,
-  `share_video_checks.py` y `stop_tunnel_checks.py`.
+  `share_video_checks.py` y `stop_tunnel_checks.py`. Cada archivo se ejecuta por
+  separado, por ejemplo `python tests/share_video_checks.py`.
 
 ---
 
