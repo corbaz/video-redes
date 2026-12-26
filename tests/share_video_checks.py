@@ -162,7 +162,8 @@ class StuckConversionTests(ScratchTests):
     def test_a_long_queue_delivers_the_original(self):
         source = str(self.clip("in.mp4", "1080x1920"))
         with mock.patch.object(share_video, "_SLOTS", threading.Semaphore(0)), \
-                mock.patch.object(share_video, "QUEUE_SECONDS", 1):
+                mock.patch.object(share_video, "QUEUE_SECONDS", 1), \
+                self.assertLogs(share_video.logger, "WARNING"):
             self.assertEqual(self.finish(source), source)
         self.assertTrue(os.path.exists(source))
 

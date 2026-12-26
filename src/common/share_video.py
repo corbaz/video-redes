@@ -90,7 +90,10 @@ def _command(path: str, out: str, kbps: int) -> List[str]:
 def _wait_for_slot(is_cancelled: Callable[[], bool]) -> bool:
     deadline = time.monotonic() + QUEUE_SECONDS
     while not _SLOTS.acquire(timeout=0.25):
-        if is_cancelled() or time.monotonic() > deadline:
+        if is_cancelled():
+            return False
+        if time.monotonic() > deadline:
+            logger.warning("Sin turno para aligerar el video en %s s: se entrega el original", QUEUE_SECONDS)
             return False
     return True
 
