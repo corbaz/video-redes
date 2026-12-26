@@ -1,21 +1,39 @@
 # Cierra el tunel de Video Redes sin tocar procesos de otros programas.
 # Lo llama tunnel-off.bat. Windows reutiliza los PID: si la PC se apago con el
 # tunel abierto, el numero guardado puede ser ya de otro programa.
+# Termina con 1 si algo del tunel sigue abierto o no se pudo comprobar.
 param(
     [Parameter(Mandatory = $true)][string]$PidFile,
     [Parameter(Mandatory = $true)][int]$Port
 )
 
-function Stop-IfOurs([string]$Filter, [string]$Pattern) {
-    Get-CimInstance Win32_Process -Filter $Filter |
-        Where-Object { $_.CommandLine -match $Pattern } |
-        ForEach-Object { taskkill /f /t /pid $_.ProcessId 2>&1 | Out-Null }
+function Get-Ours([string]$Filter, [string]$Pattern) {
+    # Un Python sin linea de comandos visible corre como administrador: puede ser el tunel.
+    Get-CimInstance Win32_Process -Filter $Filter -ErrorAction Stop |
+        Where-Object { $_.CommandLine -match $Pattern -or (-not $_.CommandLine -and $_.Name -like 'python*') }
 }
 
-# Primero home_tunnel.py, para que no relance cloudflared.
-$saved = Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($saved -match '^\d+$') { Stop-IfOurs "ProcessId=$saved" 'home_tunnel\.py' }
+# Devuelve $true cuando ya no queda ninguno.
+function Stop-IfOurs([string]$Filter, [string]$Pattern) {
+    foreach ($process in @(Get-Ours $Filter $Pattern)) {
+        if ($process.CommandLine) { taskkill /f /t /pid $process.ProcessId 2>&1 | Out-Null }
+    }
+    for ($i = 0; $i -lt 12; $i++) {
+        if (@(Get-Ours $Filter $Pattern).Count -eq 0) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    return $false
+}
 
-# Despues, un cloudflared que haya quedado suelto en el puerto de esta app.
-Stop-IfOurs "Name='cloudflared.exe'" "--url http://localhost:$Port(\s|$)"
-exit 0
+$stopped = $true
+try {
+    # Primero home_tunnel.py, para que no relance cloudflared.
+    $saved = Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($saved -match '^\d{1,9}$') { $stopped = Stop-IfOurs "ProcessId=$saved" 'home_tunnel\.py' }
+
+    # Despues, un cloudflared que haya quedado suelto en el puerto de esta app.
+    $stopped = (Stop-IfOurs "Name='cloudflared.exe'" "--url http://localhost:$Port(\s|$)") -and $stopped
+} catch {
+    $stopped = $false
+}
+if ($stopped) { exit 0 } else { exit 1 }

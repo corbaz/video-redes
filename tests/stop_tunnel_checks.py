@@ -77,20 +77,56 @@ class StopTunnelTests(unittest.TestCase):
                 self.pid_file.write_text(content, encoding="utf-8")
                 self.stop()
 
-    def test_the_batch_file_finishes_even_if_powershell_is_a_wrapper(self):
-        # A powershell.cmd earlier in PATH never returns control to the caller.
-        shims = self.scratch / "bin"
-        shims.mkdir()
-        (shims / "powershell.cmd").write_text("@echo off\n", encoding="ascii")
+    def stop_with_stubs(self, stubs):
+        # PowerShell functions win over cmdlets and programs with the same name.
+        return subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+             f"{stubs}; & '{SCRIPT}' -PidFile '{self.pid_file}' -Port {PORT}; exit $LASTEXITCODE"],
+            capture_output=True, text=True, timeout=60, check=False).returncode
+
+    def test_a_tunnel_that_could_not_be_stopped_is_reported(self):
+        tunnel = self.start_python("home_tunnel.py")
+        self.pid_file.write_text(str(tunnel.pid), encoding="utf-8")
+        self.assertEqual(self.stop_with_stubs("function taskkill {}"), 1)
+        self.assertIsNone(tunnel.poll())
+        self.assertEqual(self.stop_with_stubs("function Get-CimInstance { throw 'query failed' }"), 1)
+
+    def test_a_saved_python_process_that_cannot_be_inspected_is_reported(self):
+        # An elevated process hides its command line from a normal user.
+        self.pid_file.write_text("4321", encoding="utf-8")
+        hidden = "function Get-CimInstance {{ if ($args -match 'ProcessId') {{ [pscustomobject]@{{ ProcessId = 4321; Name = '{}'; CommandLine = $null }} }} }}; function taskkill {{}}"
+        self.assertEqual(self.stop_with_stubs(hidden.format("python.exe")), 1)
+        self.assertEqual(self.stop_with_stubs(hidden.format("svchost.exe")), 0)
+
+    def batch_copy(self):
+        """tunnel-off.bat pointing to the scratch folder and to window titles nobody uses."""
         (self.scratch / "scripts").mkdir()
         shutil.copy(SCRIPT, self.scratch / "scripts")
-        # A copy that points here and to window titles nobody uses.
         batch = (SCRIPT.parents[1] / "tunnel-off.bat").read_text(encoding="ascii")
         self.assertIn("cd /d c:\\www\\video-redes", batch)
         batch = batch.replace("c:\\www\\video-redes", f'"{self.scratch}"').replace("Video-Redes ", "Stop-Tunnel-Test ")
         copy = self.scratch / "tunnel-off.bat"
         copy.write_text(batch, encoding="mbcs")
+        return copy
 
+    def test_the_batch_file_warns_and_keeps_the_state_when_the_tunnel_survives(self):
+        copy = self.batch_copy()
+        (self.scratch / "scripts" / SCRIPT.name).write_text("exit 1\n", encoding="ascii")
+        url_file = self.scratch / ".tunnel_url"
+        for file in (self.pid_file, url_file):
+            file.write_text("1", encoding="utf-8")
+        output = subprocess.run(["cmd", "/c", str(copy)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                env={**os.environ, "PORT": str(PORT)}, timeout=60, check=False).stdout
+        self.assertIn("ATENCION", output)
+        self.assertNotIn("Listo", output)
+        self.assertTrue(self.pid_file.exists() and url_file.exists())
+
+    def test_the_batch_file_finishes_even_if_powershell_is_a_wrapper(self):
+        # A powershell.cmd earlier in PATH never returns control to the caller.
+        shims = self.scratch / "bin"
+        shims.mkdir()
+        (shims / "powershell.cmd").write_text("@echo off\n", encoding="ascii")
+        copy = self.batch_copy()
         tunnel = self.start_python("home_tunnel.py")
         self.pid_file.write_text(str(tunnel.pid), encoding="utf-8")
         url_file = self.scratch / ".tunnel_url"

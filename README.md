@@ -694,8 +694,8 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
 - **Compartir ya no falla con videos pesados:** se comparte una versión liviana de 720p
   (`src/common/share_video.py`). Antes, un video de más de 50 MB se rechazaba con un
   mensaje que culpaba al navegador.
-- **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app; antes podía cerrar
-  otro programa que hubiera heredado el número de proceso, o túneles de otros proyectos.
+- **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app y avisa si no pudo; antes podía
+  cerrar otro programa que hubiera heredado el número de proceso, o túneles de otros proyectos.
 - **Tests:** `facebook_story_checks.py`, `threads_checks.py`, `home_tunnel_checks.py`,
   `share_video_checks.py` y `stop_tunnel_checks.py`.
 
