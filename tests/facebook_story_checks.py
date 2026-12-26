@@ -92,6 +92,14 @@ class ResolveStoryUrlTests(unittest.TestCase):
                     self.assertIsNone(resolve_story_url(url))
         get.assert_not_called()
 
+    def test_a_link_without_a_story_id_is_not_a_story(self):
+        # These would show the home account's own stories to anyone who asks.
+        with mock.patch("facebook.facebook_story.requests.get") as get:
+            for path in ("/stories/", "/stories/?view_single=1", "/stories//", "/stories/create/", "/stories/archive"):
+                with self.subTest(path=path):
+                    self.assertIsNone(resolve_story_url("https://www.facebook.com" + path))
+        get.assert_not_called()
+
     def test_facebook_subdomains_are_stories(self):
         for host in ("facebook.com", "m.facebook.com", "WEB.facebook.com"):
             url = f"https://{host}/stories/1/abc/"
@@ -166,6 +174,14 @@ class ExtractStoryErrorTests(unittest.TestCase):
                 mock.patch.object(facebook_story.ThreadsExtractor, "_playwright_cookies", return_value=[]), \
                 contextlib.redirect_stdout(io.StringIO()):
             return facebook_story.extract_story(STORY_URL)
+
+    def test_without_playwright_the_story_is_forwarded_to_the_home_backend(self):
+        # None in sys.modules makes the import raise, as on Railway.
+        with mock.patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
+            result = facebook_story.extract_story(STORY_URL)
+        self.assertFalse(result["success"])
+        self.assertTrue(result["needs_remote"])
+        self.assertFalse(VideoDownloaderHandler._looks_login_gated(result["error"]))
 
     def test_failed_load_is_reported_as_a_load_error_not_as_a_missing_video(self):
         result = self.run_story(goto_error=TimeoutError("45000ms exceeded"))

@@ -32,6 +32,9 @@ _PROGRESSIVE_RE = re.compile(
     r'"progressive_url"\s*:\s*"([^"]+)"[^{}]*?"metadata"\s*:\s*\{[^{}]*?"quality"\s*:\s*"(\w+)"')
 
 
+# Exige el número de historia: /stories/ a secas abriría las de la propia cuenta.
+_STORY_PATH_RE = re.compile(r'/stories/\d+(/|$)', re.ASCII)
+
 # Un /share/ puede normalizar antes el host (m. -> www.); más saltos es un bucle.
 _MAX_SHARE_HOPS = 3
 
@@ -43,7 +46,7 @@ def _facebook_path(url: str) -> str:
 
 
 def is_story_url(url: str) -> bool:
-    return _facebook_path(url).startswith('/stories/')
+    return bool(_STORY_PATH_RE.match(_facebook_path(url)))
 
 
 def resolve_story_url(url: str) -> Optional[str]:
