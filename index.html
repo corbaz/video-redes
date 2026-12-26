@@ -25,7 +25,7 @@
     </svg>
     <div class="container">
         <div class="header">
-            <h1>Redes Sociales Downloader<span class="app-version">v.26.1226 build(19.15)</span></h1>
+            <h1>Redes Sociales Downloader<span class="app-version">v.26.1226 build(19.51)</span></h1>
             <div class="header-icons">
 
                 <!-- Instagram -->
@@ -302,7 +302,7 @@
                 const encodedUrl = encodeURIComponent(targetUrl);
                 const encodedFilename = encodeURIComponent(filename);
                 const encodedDownloadMode = encodeURIComponent(target.mode);
-                const startRes = await fetch(`/api/download_start?url=${encodedUrl}&filename=${encodedFilename}&download_mode=${encodedDownloadMode}`);
+                const startRes = await fetch(`/api/download_start?url=${encodedUrl}&filename=${encodedFilename}&download_mode=${encodedDownloadMode}${mode === 'share' ? '&share=1' : ''}`);
                 const startData = await startRes.json();
                 if (!startRes.ok || !startData.task_id) throw new Error(startData.error || 'Error iniciando descarga');
                 taskId = startData.task_id;
@@ -319,6 +319,8 @@
                         if (statusData.status === 'processing') {
                             if (fakeProcessingProgress < 95) fakeProcessingProgress += 1.0;
                             pm.setProgress(fakeProcessingProgress, `Procesando… ${Math.floor(fakeProcessingProgress)}%`);
+                        } else if (statusData.status === 'compressing') {
+                            pm.setProgress(progress, `Aligerando para compartir… ${Math.floor(progress)}%`);
                         } else if (statusData.status === 'starting') {
                             pm.setProgress(5, 'Iniciando…');
                         } else if (statusData.status === 'downloading') {
@@ -371,6 +373,28 @@
             }
         }
 
+        // Chrome (PC y celular) rechaza navigator.share() con más de 50 MB, y
+        // canShare() no lo avisa. El servidor ya entrega una versión liviana;
+        // esto cubre los videos tan largos que igual se pasan.
+        const SHARE_MAX_BYTES = 50 * 1024 * 1024;
+        const formatMB = (bytes) => `${(bytes / 1048576).toFixed(1).replace('.', ',')} MB`;
+
+        function downloadInsteadOfShare(file, filename, title, text) {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(file);
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            darkModal({
+                iconSvg: '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#4facfe" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+                iconBg: 'rgba(79,172,254,0.12)',
+                title,
+                text,
+                secondaryLabel: 'Entendido'
+            });
+        }
+
         // Comparte el archivo ya bajado a temporal usando el menú nativo del
         // dispositivo. La Web Share API EXIGE que navigator.share() se llame
         // dentro de un gesto del usuario; como la descarga es async y el gesto
@@ -408,23 +432,15 @@
             // Dejamos que el navegador INTENTE compartir (si abre el menú, genial).
             // Si navigator.share falla de verdad, el catch del botón descarga el
             // video como fallback. Así no bloqueamos a ningún Edge que sí funcione.
-            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            if (file.size > SHARE_MAX_BYTES) {
+                downloadInsteadOfShare(file, filename, 'Video muy pesado para compartir',
+                    `Pesa ${formatMB(file.size)} y el navegador comparte hasta 50 MB, así que se descargó. Podés enviarlo desde tu carpeta de Descargas.`);
+            } else if (navigator.canShare && navigator.canShare({ files: [file] })) {
                 showShareOverlay(file, filename);
             } else {
                 // El dispositivo no permite compartir archivos: descarga normal.
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(blob);
-                a.download = filename;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                darkModal({
-                    iconSvg: '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#4facfe" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
-                    iconBg: 'rgba(79,172,254,0.12)',
-                    title: 'Compartir no disponible acá',
-                    text: 'Tu navegador no permite compartir archivos, así que se descargó. Desde el celular sí vas a poder compartir.',
-                    secondaryLabel: 'Entendido'
-                });
+                downloadInsteadOfShare(file, filename, 'Compartir no disponible acá',
+                    'Tu navegador no permite compartir archivos, así que se descargó. Desde el celular sí vas a poder compartir.');
             }
         }
 
@@ -440,7 +456,7 @@
                         <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#00df9a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
                     </div>
                     <div style="font-size:1.15rem;font-weight:700;color:#fff;">Video listo</div>
-                    <div style="opacity:.65;color:#fff;font-size:0.9rem;margin:6px 0 20px;">Compartilo en las apps que quieras. El menú vuelve acá para mandarlo a otra.</div>
+                    <div style="opacity:.65;color:#fff;font-size:0.9rem;margin:6px 0 20px;">Pesa ${formatMB(file.size)}. Compartilo en las apps que quieras. El menú vuelve acá para mandarlo a otra.</div>
                     <button id="doShareBtn" style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px;background:linear-gradient(145deg,#2b8fff,#1c6fe0);color:#fff;border:none;border-radius:12px;padding:15px;font-size:1.05rem;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(43,143,255,0.3);">
                         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
                         Compartir
@@ -461,19 +477,8 @@
                     // y rechazan la promesa. En vez de quedar en la nada,
                     // descargamos el video y avisamos.
                     overlay.remove();
-                    const a = document.createElement('a');
-                    a.href = URL.createObjectURL(file);
-                    a.download = filename;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    darkModal({
-                        iconSvg: '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#4facfe" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
-                        iconBg: 'rgba(79,172,254,0.12)',
-                        title: 'Compartir no disponible acá',
-                        text: 'Tu navegador no abrió el menú de compartir, así que se descargó el video. En Chrome o desde el celular sí funciona.',
-                        secondaryLabel: 'Entendido'
-                    });
+                    downloadInsteadOfShare(file, filename, 'Compartir no disponible acá',
+                        'Tu navegador no abrió el menú de compartir, así que se descargó el video. En Chrome o desde el celular sí funciona.');
                 }
             };
             document.getElementById('closeShareBtn').onclick = () => overlay.remove();
