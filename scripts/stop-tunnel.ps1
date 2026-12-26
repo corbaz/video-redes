@@ -8,9 +8,13 @@ param(
 )
 
 function Get-Ours([string]$Filter, [string]$Pattern) {
-    # Un Python sin linea de comandos visible corre como administrador: puede ser el tunel.
+    # Sin linea de comandos visible corre como administrador y puede ser el tunel,
+    # salvo en la sesion 0, que es la de los servicios de Windows.
     Get-CimInstance Win32_Process -Filter $Filter -ErrorAction Stop |
-        Where-Object { $_.CommandLine -match $Pattern -or (-not $_.CommandLine -and $_.Name -like 'python*') }
+        Where-Object {
+            $_.CommandLine -match $Pattern -or
+            (-not $_.CommandLine -and $_.SessionId -ne 0 -and $_.Name -match '^(python|cloudflared)')
+        }
 }
 
 # Devuelve $true cuando ya no queda ninguno.

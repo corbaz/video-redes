@@ -91,12 +91,21 @@ class StopTunnelTests(unittest.TestCase):
         self.assertIsNone(tunnel.poll())
         self.assertEqual(self.stop_with_stubs("function Get-CimInstance { throw 'query failed' }"), 1)
 
-    def test_a_saved_python_process_that_cannot_be_inspected_is_reported(self):
-        # An elevated process hides its command line from a normal user.
+    def test_a_process_that_cannot_be_inspected_is_reported(self):
+        # An elevated process hides its command line from a normal user. Services
+        # (session 0) hide it too, but the tunnel never runs as a service.
         self.pid_file.write_text("4321", encoding="utf-8")
-        hidden = "function Get-CimInstance {{ if ($args -match 'ProcessId') {{ [pscustomobject]@{{ ProcessId = 4321; Name = '{}'; CommandLine = $null }} }} }}; function taskkill {{}}"
-        self.assertEqual(self.stop_with_stubs(hidden.format("python.exe")), 1)
-        self.assertEqual(self.stop_with_stubs(hidden.format("svchost.exe")), 0)
+        stub = ("function Get-CimInstance {{ if ($args -match '{query}') {{ [pscustomobject]@{{ ProcessId = 4321; "
+                "Name = '{name}'; SessionId = {session}; CommandLine = $null }} }} }}; function taskkill {{}}")
+        for query, name, session, code in (
+            ("ProcessId", "python.exe", 1, 1),
+            ("ProcessId", "python.exe", 0, 0),
+            ("ProcessId", "notepad.exe", 1, 0),
+            ("cloudflared", "cloudflared.exe", 1, 1),
+            ("cloudflared", "cloudflared.exe", 0, 0),
+        ):
+            with self.subTest(name=name, session=session):
+                self.assertEqual(self.stop_with_stubs(stub.format(query=query, name=name, session=session)), code)
 
     def batch_copy(self):
         """tunnel-off.bat pointing to the scratch folder and to window titles nobody uses."""
