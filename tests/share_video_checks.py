@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -49,6 +50,15 @@ class ShareVersionTests(ScratchTests):
     def test_a_horizontal_video_is_limited_by_its_height(self):
         info = probe(make_share_version(str(self.clip("in.mp4", "1920x1080", kbps=12000))))
         self.assertEqual((info["width"], info["height"]), (1280, 720))
+
+    def test_a_rotated_phone_video_is_measured_as_it_is_seen(self):
+        # Stored as 1920x1080 plus a rotation, shown as 1080x1920.
+        flat, rotated = self.clip("flat.mp4", "1920x1080", kbps=12000), self.scratch / "in.mp4"
+        subprocess.run([FFMPEG, "-y", "-v", "error", "-display_rotation", "90", "-i", str(flat), "-c", "copy",
+                        str(rotated)], check=True, timeout=60)
+        self.assertEqual(probe(str(rotated))["width"], 1920)
+        info = probe(make_share_version(str(rotated)))
+        self.assertEqual((info["width"], info["height"]), (720, 1280))
 
     def test_a_light_video_in_another_codec_is_converted_without_enlarging_it(self):
         # Many apps cannot play the source codec, whatever its size.
@@ -97,6 +107,73 @@ class ShareVersionTests(ScratchTests):
         self.assertLess(ten_minutes, 1000)
         self.assertLess((ten_minutes + 96) * 1000 / 8 * 600, 50 * 1024 * 1024)
         self.assertIsNone(target_kbps(3600))
+
+
+class StuckConversionTests(ScratchTests):
+    """There are only two slots: nothing may hold one, or wait for one, forever."""
+
+    # Alive and printing like ffmpeg, but never advancing. It ends by itself.
+    STUCK = "import time\nfor _ in range(400): print('out_time_us=0'); time.sleep(.05)"
+    SILENT = "import time; time.sleep(20)"
+
+    def finish(self, *args, **kwargs):
+        """make_share_version, failing instead of hanging when it never returns."""
+        outcome = {}
+
+        def work():
+            try:
+                outcome["value"] = make_share_version(*args, **kwargs)
+            except Exception as error:  # re-raised below, in the test's thread
+                outcome["error"] = error
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join(10)
+        self.assertFalse(thread.is_alive(), "still blocked")
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["value"]
+
+    def instead_of_ffmpeg(self, *command):
+        return mock.patch.object(share_video, "_command", return_value=list(command))
+
+    def test_a_stuck_conversion_delivers_the_original_and_frees_its_slot(self):
+        source = str(self.clip("in.mp4", "1080x1920"))
+        with mock.patch.object(share_video, "_SLOTS", threading.Semaphore(1)):
+            with mock.patch.object(share_video, "STALL_SECONDS", 1), \
+                    self.instead_of_ffmpeg(sys.executable, "-u", "-c", self.STUCK):
+                self.assertEqual(self.finish(source), source)
+            self.assertEqual(probe(self.finish(source))["width"], 720)
+
+    def test_a_conversion_that_prints_nothing_can_be_cancelled(self):
+        source = str(self.clip("in.mp4", "1080x1920"))
+        with self.instead_of_ffmpeg(sys.executable, "-c", self.SILENT), \
+                self.assertRaisesRegex(Exception, "^DownloadCancelled$"):
+            self.finish(source, is_cancelled=mock.Mock(side_effect=[False] + [True] * 50))
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_waiting_for_a_slot_can_be_cancelled(self):
+        source = str(self.clip("in.mp4", "1080x1920"))
+        with mock.patch.object(share_video, "_SLOTS", threading.Semaphore(0)), \
+                self.assertRaisesRegex(Exception, "^DownloadCancelled$"):
+            self.finish(source, is_cancelled=mock.Mock(side_effect=[False] + [True] * 50))
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_a_long_queue_delivers_the_original(self):
+        source = str(self.clip("in.mp4", "1080x1920"))
+        with mock.patch.object(share_video, "_SLOTS", threading.Semaphore(0)), \
+                mock.patch.object(share_video, "QUEUE_SECONDS", 1):
+            self.assertEqual(self.finish(source), source)
+        self.assertTrue(os.path.exists(source))
+
+    def test_ffmpeg_not_answering_or_not_starting_delivers_the_original(self):
+        source = str(self.clip("in.mp4", "1080x1920"))
+        for error in (subprocess.TimeoutExpired("ffmpeg", 60), OSError("no memory")):
+            with self.subTest(error=error), mock.patch.object(share_video.subprocess, "run", side_effect=error):
+                self.assertEqual(self.finish(source), source)
+        with self.instead_of_ffmpeg(str(self.scratch / "missing.exe")):
+            self.assertEqual(self.finish(source), source)
+        self.assertEqual([p.name for p in self.scratch.iterdir()], ["in.mp4"])
 
 
 class ShareTaskTests(ScratchTests):

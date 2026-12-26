@@ -25,7 +25,7 @@
     </svg>
     <div class="container">
         <div class="header">
-            <h1>Redes Sociales Downloader<span class="app-version">v.26.1226 build(20.00)</span></h1>
+            <h1>Redes Sociales Downloader<span class="app-version">v.26.1226 build(20.08)</span></h1>
             <div class="header-icons">
 
                 <!-- Instagram -->
@@ -320,7 +320,7 @@
                             if (fakeProcessingProgress < 95) fakeProcessingProgress += 1.0;
                             pm.setProgress(fakeProcessingProgress, `Procesando… ${Math.floor(fakeProcessingProgress)}%`);
                         } else if (statusData.status === 'compressing') {
-                            pm.setProgress(progress, `Aligerando para compartir… ${Math.floor(progress)}%`);
+                            pm.setProgress(progress, progress > 0 ? `Aligerando para compartir… ${Math.floor(progress)}%` : 'Preparando la versión para compartir…');
                         } else if (statusData.status === 'starting') {
                             pm.setProgress(5, 'Iniciando…');
                         } else if (statusData.status === 'downloading') {
