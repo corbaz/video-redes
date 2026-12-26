@@ -16,6 +16,10 @@ import json
 from typing import Dict, Any
 
 from common.cookies_util import combined_cookies_file
+from common.url_guard import host_and_path
+
+# Hosts con posts. No se aceptan subdominios: l.threads.com redirige a otros sitios.
+_THREADS_HOSTS = ('threads.com', 'www.threads.com', 'threads.net', 'www.threads.net')
 
 # Claves de Meta que contienen URLs de video progresivo (.mp4).
 _VIDEO_KEYS = ('browser_native_hd_url', 'browser_native_sd_url', 'video_url', 'progressive_url')
@@ -32,6 +36,8 @@ def _unescape(u: str) -> str:
 
 class ThreadsExtractor:
     def extract_info(self, url: str) -> Dict[str, Any]:
+        if host_and_path(url)[0] not in _THREADS_HOSTS:
+            return {"success": False, "error": "El link no es de un post de Threads."}
         try:
             from playwright.sync_api import sync_playwright
         except Exception:
