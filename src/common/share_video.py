@@ -59,6 +59,7 @@ def target_kbps(duration: float) -> Optional[int]:
 def _is_light(info: Dict[str, Any], size: int, kbps: int) -> bool:
     return (info['vcodec'] == 'h264' and info['acodec'] in ('aac', None)
             and min(info['width'], info['height']) <= SHORT_SIDE
+            and size <= MAX_BYTES
             and size * 8 / 1000 <= (kbps + AUDIO_KBPS) * 1.2 * max(info['duration'], 1))
 
 

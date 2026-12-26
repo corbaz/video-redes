@@ -65,6 +65,17 @@ class ShareVersionTests(ScratchTests):
         self.assertEqual(make_share_version(str(source)), str(source))
         self.assertEqual(source.read_bytes(), content)
 
+    def test_a_compatible_video_over_the_limit_is_still_converted(self):
+        # Its bitrate is close to the target, but the file does not fit.
+        source = self.clip("in.mp4", "720x1280", kbps=600)
+        self.assertEqual(make_share_version(str(source)), str(source), "light enough while it fits")
+        limit = int(source.stat().st_size * 0.95)
+        with mock.patch.object(share_video, "MAX_BYTES", limit):
+            result = make_share_version(str(source))
+        self.assertNotEqual(result, str(source))
+        # MAX_BYTES leaves a margin under Chrome's 50 MB for bursts like this one.
+        self.assertLess(os.path.getsize(result), limit * 50 / 46)
+
     def test_a_failed_conversion_keeps_the_original(self):
         source = self.scratch / "broken.mp4"
         source.write_bytes(b"not a video")
