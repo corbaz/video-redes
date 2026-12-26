@@ -55,6 +55,7 @@ Componentes:
   - LinkedIn: Detecta si es video o galería. Si es galería, descarga imágenes secuencialmente (img-1, img-2...).
   - Archivos ZIP: Empaquetado automático para descargas múltiples.
 - **Nombres de Archivo Unificados**: Todas las descargas siguen el formato `plataforma_titulo_aa-mm-dd_hh-mm-ss.ext` con hora de Buenos Aires, así dos descargas no se pisan (ej. `instagram_Mar_del_Plata_Drone_26-07-02_14-35-08.mp4`). Generado por `buildFilename()` en `src/common/card.js`.
+- **Compartir liviano**: el botón **Compartir** prepara un MP4 H.264 de hasta 720p y unos 1000 kb/s, compatible con las redes y por debajo de los 50 MB que admite Chrome. **Descargar** sigue bajando la mejor calidad. Los videos de más de unos 13 minutos no se convierten; si además superan los 50 MB, se descargan y la web avisa el motivo.
 - **Autenticación con Cookies (Instagram)**: Soporte para archivo de cookies Netscape en `cookies/www.instagram.com_cookies.txt` (o variable de entorno `INSTAGRAM_COOKIES_FILE`). Necesario porque Instagram exige login para la mayoría de los reels. Exportar con la extensión "Get cookies.txt LOCALLY". El directorio `cookies/` está en `.gitignore`.
 - **Interfaz Responsiva**: Diseño moderno, adaptable a móviles y escritorio.
 - **Logging Detallado**: Información completa de resolución, bitrate y errores en consola.
@@ -72,6 +73,7 @@ c:\www\video-redes\
 │   │   ├── card.js               # Tarjeta de video + buildFilename()
 │   │   ├── ytdlp_cmd.py          # Resolución del ejecutable yt-dlp (venv/PATH/módulo)
 │   │   ├── cookies_util.py       # Combina todos los .txt de cookies/ en uno
+│   │   ├── share_video.py        # Versión liviana (720p H.264) para compartir en redes
 │   │   ├── url_guard.py          # Valida el host real antes de abrir un link con el navegador
 │   │   └── style.css             # Estilos globales
 │   ├── youtube/                  # Módulo YouTube
@@ -106,8 +108,11 @@ c:\www\video-redes\
 │   ├── routing_checks.py         # Tests del enrutado + diagnóstico de errores YouTube
 │   ├── facebook_story_checks.py  # Tests de detección/extracción de historias de Facebook
 │   ├── threads_checks.py         # Tests de validación de links de Threads
-│   └── home_tunnel_checks.py     # Tests de la lectura de ADMIN_SECRET desde .env
+│   ├── home_tunnel_checks.py     # Tests de la lectura de ADMIN_SECRET desde .env
+│   ├── share_video_checks.py     # Tests de la versión liviana para compartir
+│   └── stop_tunnel_checks.py     # Tests del apagado del túnel (procesos de prueba)
 ├── scripts/
+│   ├── stop-tunnel.ps1           # Cierra solo el túnel de esta app (lo usa tunnel-off.bat)
 │   └── hooks/pre-commit          # Hook que estampa la versión (copiar a .git/hooks/)
 ├── mobile/                       # App Android (cáscara Capacitor sobre la URL de Railway)
 │   ├── capacitor.config.json     # server.url apunta a Railway → la web no requiere recompilar
@@ -234,7 +239,7 @@ sequenceDiagram
 | Endpoint | Descripción |
 |----------|-------------|
 | `/` | Servir index.html |
-| `/api/download_start?url=...&filename=...` | Iniciar tarea de descarga |
+| `/api/download_start?url=...&filename=...` | Iniciar tarea de descarga (con `share=1` entrega la versión liviana para compartir) |
 | `/api/download_cancel?id=task_id` | Cancelar descarga |
 | `/api/download_status?id=task_id` | Consultar estado |
 | `/api/download_file?id=task_id` | Descargar archivo completado (`&inline=1` lo sirve para reproducir en vez de bajar; soporta Range/206 para adelantar) |
@@ -359,7 +364,8 @@ ADMIN_SECRET=tu_clave
 ```
 Si falta, la ventana del túnel la pide al arrancar. La app local queda en el
 puerto **8001** para no chocar con otros proyectos que usan el 8000; para usar
-otro, definir `PORT` antes de ejecutar `tunnel.bat` y `tunnel-status.bat`.
+otro, definir `PORT` antes de ejecutar `tunnel.bat`, `tunnel-status.bat` y
+`tunnel-off.bat`. Este último apaga la app y el túnel sin tocar otros programas.
 
 ### 4. Usar la Aplicación
 
@@ -685,7 +691,13 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
   proyectos) y el túnel lee `ADMIN_SECRET` del `.env` local, así no la pide cada vez.
 - **Seguridad:** Threads y las historias de Facebook comprueban el host real del link
   antes de abrirlo con el navegador (`src/common/url_guard.py`).
-- **Tests:** `facebook_story_checks.py`, `threads_checks.py` y `home_tunnel_checks.py`.
+- **Compartir ya no falla con videos pesados:** se comparte una versión liviana de 720p
+  (`src/common/share_video.py`). Antes, un video de más de 50 MB se rechazaba con un
+  mensaje que culpaba al navegador.
+- **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app; antes podía cerrar
+  otro programa que hubiera heredado el número de proceso, o túneles de otros proyectos.
+- **Tests:** `facebook_story_checks.py`, `threads_checks.py`, `home_tunnel_checks.py`,
+  `share_video_checks.py` y `stop_tunnel_checks.py`.
 
 ---
 
