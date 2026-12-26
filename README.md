@@ -6,7 +6,7 @@
 ✅ **LinkedIn** - Videos de posts y Galerías de imágenes (descarga secuencial)  
 ✅ **X (Twitter)** - Videos de tweets (alta calidad garantizada)  
 ✅ **TikTok** - Videos sin marca de agua  
-✅ **Facebook** - Videos públicos, Reels y enlaces `share/v/` (múltiples fallbacks)  
+✅ **Facebook** - Videos públicos, Reels, enlaces `share/v/` (múltiples fallbacks) e historias (`/stories/` o `share/` que apunta a una historia, vía navegador headless con la cookie de Facebook)  
 ✅ **YouTube** - Videos y Shorts (Calidad Optimizada hasta 1080p + Audio)  
 ✅ **Pinterest** - Videos e Imágenes (Pin original)  
 ✅ **Twitch** - Clips y VODs  
@@ -72,6 +72,7 @@ c:\www\video-redes\
 │   │   ├── card.js               # Tarjeta de video + buildFilename()
 │   │   ├── ytdlp_cmd.py          # Resolución del ejecutable yt-dlp (venv/PATH/módulo)
 │   │   ├── cookies_util.py       # Combina todos los .txt de cookies/ en uno
+│   │   ├── url_guard.py          # Valida el host real antes de abrir un link con el navegador
 │   │   └── style.css             # Estilos globales
 │   ├── youtube/                  # Módulo YouTube
 │   │   ├── youtube_extractor.py  # Extracción de videos/shorts
@@ -84,6 +85,7 @@ c:\www\video-redes\
 │   │   └── tiktok.js             # Lógica de presentación
 │   ├── facebook/                 # Módulo Facebook
 │   │   ├── facebook_extractor.py # Extracción con fallbacks
+│   │   ├── facebook_story.py     # Historias: Playwright + progressive_urls
 │   │   └── facebook.js           # Lógica de presentación
 │   ├── linkedin/                 # Módulo LinkedIn
 │   │   ├── linkedin_extractor.py # Videos + galerías + PDFs
@@ -101,7 +103,10 @@ c:\www\video-redes\
 │       ├── threads_extractor.py  # Playwright + intercepción de GraphQL
 │       └── threads.js
 ├── tests/
-│   └── routing_checks.py         # Tests del enrutado + diagnóstico de errores YouTube
+│   ├── routing_checks.py         # Tests del enrutado + diagnóstico de errores YouTube
+│   ├── facebook_story_checks.py  # Tests de detección/extracción de historias de Facebook
+│   ├── threads_checks.py         # Tests de validación de links de Threads
+│   └── home_tunnel_checks.py     # Tests de la lectura de ADMIN_SECRET desde .env
 ├── scripts/
 │   └── hooks/pre-commit          # Hook que estampa la versión (copiar a .git/hooks/)
 ├── mobile/                       # App Android (cáscara Capacitor sobre la URL de Railway)
@@ -289,6 +294,7 @@ viejo (`original_url` suelto) para no romper respuestas previas.
 | Protección | Descripción |
 |------------|-------------|
 | **SSRF Protection** | Validación de protocolo (solo http/https) |
+| **Navegador restringido** | Las historias de Facebook y Threads solo se abren con Playwright si el host real de la URL es de esa red (`src/common/url_guard.py`) |
 | **Path Traversal** | Validación de rutas con `commonpath` |
 | **Hostname Blocklist** | Bloqueo de IPs privadas locales |
 | **CORS** | Headers configurables por origen |
@@ -346,11 +352,18 @@ Esto levanta la app local **y** abre el túnel Cloudflare que la registra en
 Railway. Con esto andando en tu PC, el contenido con login (Instagram/Facebook)
 y Threads funciona desde la URL pública de Railway (celular incluido).
 Requiere `cloudflared` instalado (`winget install Cloudflare.cloudflared`) y la
-variable `ADMIN_SECRET` (la misma clave del panel admin de Railway).
+variable `ADMIN_SECRET` (la misma clave del panel admin de Railway) en un archivo
+`.env` en la raíz del proyecto (no se versiona):
+```
+ADMIN_SECRET=tu_clave
+```
+Si falta, la ventana del túnel la pide al arrancar. La app local queda en el
+puerto **8001** para no chocar con otros proyectos que usan el 8000; para usar
+otro, definir `PORT` antes de ejecutar `tunnel.bat` y `tunnel-status.bat`.
 
 ### 4. Usar la Aplicación
 
-1. Abre tu navegador en `http://localhost:8000` (o la URL de Railway)
+1. Abre tu navegador en `http://localhost:8000` (`http://localhost:8001` si usaste `tunnel.bat`) o en la URL de Railway
 2. Pega el enlace de la red social
 3. El sistema detectará automáticamente la plataforma
 4. Haz clic en **"Buscar"** para ver la vista previa
@@ -526,7 +539,9 @@ Detecta los errores de autenticación modernos ("empty media response", "login r
 - Documentos PDFs (native document config)
 
 ### Facebook Extractor
-Cadena de extracción:
+Historias (`/stories/...`, o un `share/...` que redirige a una): yt-dlp no las soporta, así que se detectan antes de la cadena (se leen las redirecciones del `share/`, hasta tres y sin salir de Facebook) y se abren con Playwright + cookie de Facebook, leyendo `progressive_urls` (MP4 con audio, HD primero). Sin Playwright (Railway) devuelve `needs_remote` y se reenvía a la PC de casa. Duran 24 h.
+
+Cadena de extracción (resto de los enlaces, sin cambios):
 1. yt-dlp (web, luego reintenta con ID de reel y modo móvil si falla)
 2. yt-dlp con la cookie compartida (`cookies/www.instagram.com_cookies.txt`) — resuelve reels/videos que exigen login, incluidos `facebook.com/reel/...`
 3. Scraping manual: og:video + playable_url (web y móvil)
@@ -550,6 +565,7 @@ Cadena de extracción:
 - yt-dlp NO soporta Threads y el video no está en el HTML (lo carga por GraphQL autenticado).
 - Se abre el post en un **Chromium headless** (Playwright) con la cookie de Meta y se **intercepta la respuesta de red** buscando `browser_native_hd_url` / `browser_native_sd_url` / `video_versions` (la URL `.mp4` del CDN).
 - Playwright se importa perezosamente: en Railway (sin Playwright) devuelve `needs_remote=True` y el servidor reenvía al backend residencial (tu PC), que sí lo tiene. Por eso Threads **siempre corre en tu PC**.
+- Solo se aceptan links de `threads.com` y `threads.net` (con o sin `www`); cualquier otro host se rechaza antes de abrir el navegador.
 - Es la red más lenta (~10-15 s por video: abrir navegador + cargar + capturar).
 
 ---
@@ -659,7 +675,21 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
 
 ---
 
-*Documentación actualizada: Agosto 2026*  
+## 📋 Novedades v.26.1226 (Diciembre 2026)
+
+- **Historias de Facebook:** se descargan los videos de `/stories/...` y de los
+  `share/...` que apuntan a una historia, abriéndolos con el navegador de la PC de
+  casa. Si la página no llega a cargar, el error lo dice en lugar de sugerir que la
+  historia es una foto o ya venció.
+- **`tunnel.bat` con un clic:** usa el puerto **8001** (el 8000 lo ocupan otros
+  proyectos) y el túnel lee `ADMIN_SECRET` del `.env` local, así no la pide cada vez.
+- **Seguridad:** Threads y las historias de Facebook comprueban el host real del link
+  antes de abrirlo con el navegador (`src/common/url_guard.py`).
+- **Tests:** `facebook_story_checks.py`, `threads_checks.py` y `home_tunnel_checks.py`.
+
+---
+
+*Documentación actualizada: Diciembre 2026*  
 📧 Contacto: [julio.corbaz@gmail.com](mailto:julio.corbaz@gmail.com)
 🌐 **Página Web Oficial**: [https://redes-download.up.railway.app/](https://redes-download.up.railway.app/)
 *Versión del proyecto: v.YY.MMDD build(HH.MM) — ver el header de la app*
