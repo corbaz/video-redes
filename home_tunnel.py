@@ -11,7 +11,7 @@ Corre en TU PC (IP residencial). Flujo:
   4. Si cloudflared se cae, lo reinicia y actualiza la URL.
 
 Requisitos: la app local ya escuchando en el puerto, y estas variables
-(por entorno o editando los defaults de abajo):
+(por entorno o en el archivo .env de esta carpeta, que no se versiona):
   ADMIN_SECRET  -> la misma clave del panel admin de Railway
   RAILWAY_URL   -> https://redes-download.up.railway.app
 """
@@ -24,6 +24,10 @@ import shutil
 import subprocess
 
 import requests
+from dotenv import load_dotenv
+
+# Mismo .env que usa src/server.py; no pisa variables ya definidas en el entorno.
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
 LOCAL_PORT = int(os.environ.get('PORT', '8000'))
 RAILWAY_URL = os.environ.get('RAILWAY_URL', 'https://redes-download.up.railway.app')

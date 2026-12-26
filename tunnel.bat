@@ -1,11 +1,14 @@
 @echo off
+setlocal
 cls
 echo ============================================
 echo   Video-Redes: App + Tunel (backend casa)
 echo ============================================
 echo.
 cd /d c:\www\video-redes
-echo Levantando la app local...
+REM Puerto propio: el 8000 lo usan otros proyectos y el tunel los expondria.
+if not defined PORT set "PORT=8001"
+echo Levantando la app local en http://localhost:%PORT% ...
 start "Video-Redes App" cmd /c ".venv\Scripts\activate.bat && python src/server.py"
 echo Esperando a que la app arranque...
 timeout /t 5 >nul
