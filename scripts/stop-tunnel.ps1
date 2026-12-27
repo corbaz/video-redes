@@ -1,11 +1,19 @@
-# Cierra el tunel de Video Redes sin tocar procesos de otros programas.
-# Lo llama tunnel-off.bat. Windows reutiliza los PID: si la PC se apago con el
-# tunel abierto, el numero guardado puede ser ya de otro programa.
+# Cierra el tunel y la app local de Video Redes sin tocar otros programas.
+# Lo llaman tunnel-off.bat y el icono de la barra (tunnel-tray.ps1).
+#
+# No cierra ventanas por titulo: Windows Terminal las reune en un solo proceso y
+# se cerrarian todas. Al terminar el proceso, su ventana se cierra sola.
+#
+# Windows reutiliza los PID: si la PC se apago con el tunel abierto, el numero
+# guardado puede ser ya de otro programa.
 # Termina con 1 si algo del tunel sigue abierto o no se pudo comprobar.
 param(
-    [Parameter(Mandatory = $true)][string]$PidFile,
-    [Parameter(Mandatory = $true)][int]$Port
+    [Parameter(Mandatory = $true)][int]$Port,
+    [string]$Root
 )
+# Windows PowerShell 5.1 deja $PSScriptRoot vacio dentro de param().
+if (-not $Root) { $Root = Split-Path $PSScriptRoot }
+$pidFile = Join-Path $Root '.tunnel_pid'
 
 function Get-Ours([string]$Filter, [string]$Pattern) {
     # Sin linea de comandos visible corre como administrador y puede ser el tunel,
@@ -32,12 +40,21 @@ function Stop-IfOurs([string]$Filter, [string]$Pattern) {
 $stopped = $true
 try {
     # Primero home_tunnel.py, para que no relance cloudflared.
-    $saved = Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+    $saved = Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($saved -match '^\d{1,9}$') { $stopped = Stop-IfOurs "ProcessId=$saved" 'home_tunnel\.py' }
 
     # Despues, un cloudflared que haya quedado suelto en el puerto de esta app.
     $stopped = (Stop-IfOurs "Name='cloudflared.exe'" "--url http://localhost:$Port(\s|$)") -and $stopped
+
+    # Y la app local, solo si quien escucha en el puerto es src/server.py.
+    $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    foreach ($id in @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)) {
+        $stopped = (Stop-IfOurs "ProcessId=$id" 'src[\\/]server\.py') -and $stopped
+    }
 } catch {
     $stopped = $false
 }
-if ($stopped) { exit 0 } else { exit 1 }
+# Si algo sigue abierto se conserva el estado, para poder reintentar.
+if (-not $stopped) { exit 1 }
+Remove-Item $pidFile, (Join-Path $Root '.tunnel_url') -Force -ErrorAction SilentlyContinue
+exit 0

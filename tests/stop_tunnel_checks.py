@@ -41,8 +41,8 @@ class StopTunnelTests(unittest.TestCase):
     def stop(self):
         result = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
-             "-PidFile", str(self.pid_file), "-Port", str(PORT)],
-            capture_output=True, text=True, timeout=60, check=False)
+             "-Root", str(self.scratch), "-Port", str(PORT)],
+            capture_output=True, text=True, errors="replace", timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def assert_stopped(self, proc):
@@ -70,6 +70,36 @@ class StopTunnelTests(unittest.TestCase):
         self.assertIsNone(longer_port.poll())
         self.assertIsNone(other.poll())
 
+    def start_listener(self, name):
+        path = self.scratch / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"import socket, time\ns = socket.create_server(('127.0.0.1', {PORT}))\n"
+                        "print('ready', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+        proc = subprocess.Popen([sys.executable, "-u", name], cwd=self.scratch, stdout=subprocess.PIPE,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(subprocess.run, ["taskkill", "/f", "/t", "/pid", str(proc.pid)], capture_output=True)
+        self.assertEqual(proc.stdout.readline().strip(), b"ready")
+        return proc
+
+    def test_the_local_app_is_stopped(self):
+        app = self.start_listener("src/server.py")
+        self.stop()
+        self.assert_stopped(app)
+
+    def test_another_program_using_the_port_is_left_alone(self):
+        other = self.start_listener("other_program.py")
+        self.stop()
+        self.assertIsNone(other.poll())
+
+    def test_nothing_is_closed_by_window_title(self):
+        # Windows Terminal hosts every window in one process: closing the one with
+        # our title would close all the other terminals too.
+        for name in ("tunnel-off.bat", "scripts/stop-tunnel.ps1"):
+            text = (SCRIPT.parents[1] / name).read_text(encoding="utf-8")
+            self.assertNotIn("WINDOWTITLE", text.upper(), name)
+
     def test_a_missing_or_corrupt_pid_file_is_ignored(self):
         self.stop()
         for content in ("", "not a pid", "0"):
@@ -81,8 +111,8 @@ class StopTunnelTests(unittest.TestCase):
         # PowerShell functions win over cmdlets and programs with the same name.
         return subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-             f"{stubs}; & '{SCRIPT}' -PidFile '{self.pid_file}' -Port {PORT}; exit $LASTEXITCODE"],
-            capture_output=True, text=True, timeout=60, check=False).returncode
+             f"{stubs}; & '{SCRIPT}' -Root '{self.scratch}' -Port {PORT}; exit $LASTEXITCODE"],
+            capture_output=True, text=True, errors="replace", timeout=60, check=False).returncode
 
     def test_a_tunnel_that_could_not_be_stopped_is_reported(self):
         tunnel = self.start_python("home_tunnel.py")
@@ -94,7 +124,6 @@ class StopTunnelTests(unittest.TestCase):
     def test_a_process_that_cannot_be_inspected_is_reported(self):
         # An elevated process hides its command line from a normal user. Services
         # (session 0) hide it too, but the tunnel never runs as a service.
-        self.pid_file.write_text("4321", encoding="utf-8")
         stub = ("function Get-CimInstance {{ if ($args -match '{query}') {{ [pscustomobject]@{{ ProcessId = 4321; "
                 "Name = '{name}'; SessionId = {session}; CommandLine = $null }} }} }}; function taskkill {{}}")
         for query, name, session, code in (
@@ -105,15 +134,16 @@ class StopTunnelTests(unittest.TestCase):
             ("cloudflared", "cloudflared.exe", 0, 0),
         ):
             with self.subTest(name=name, session=session):
+                self.pid_file.write_text("4321", encoding="utf-8")
                 self.assertEqual(self.stop_with_stubs(stub.format(query=query, name=name, session=session)), code)
 
     def batch_copy(self):
-        """tunnel-off.bat pointing to the scratch folder and to window titles nobody uses."""
+        """tunnel-off.bat pointing to the scratch folder."""
         (self.scratch / "scripts").mkdir()
         shutil.copy(SCRIPT, self.scratch / "scripts")
         batch = (SCRIPT.parents[1] / "tunnel-off.bat").read_text(encoding="ascii")
         self.assertIn("cd /d c:\\www\\video-redes", batch)
-        batch = batch.replace("c:\\www\\video-redes", f'"{self.scratch}"').replace("Video-Redes ", "Stop-Tunnel-Test ")
+        batch = batch.replace("c:\\www\\video-redes", f'"{self.scratch}"')
         copy = self.scratch / "tunnel-off.bat"
         copy.write_text(batch, encoding="mbcs")
         return copy

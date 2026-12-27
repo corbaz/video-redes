@@ -130,16 +130,17 @@ def _wait_for_url(proc, seconds=40):
 
 
 def main():
-    secret = ADMIN_SECRET or input("Clave admin (ADMIN_SECRET): ").strip()
-    globals()['ADMIN_SECRET'] = secret
-
-    # Guardar el PID para que tunnel-off.bat pueda detenerlo con seguridad
-    # (si no, la auto-reparación relanza cloudflared y nunca se apaga).
+    # Guardar el PID para que tunnel-off.bat y el ícono de la barra puedan detenerlo
+    # con seguridad (si no, la auto-reparación relanza cloudflared y nunca se apaga).
+    # Va antes de pedir la clave: esperando esa respuesta también se debe poder apagar.
     try:
         with open(_PID_FILE, 'w', encoding='utf-8') as f:
             f.write(str(os.getpid()))
     except Exception:
         pass
+
+    secret = ADMIN_SECRET or input("Clave admin (ADMIN_SECRET): ").strip()
+    globals()['ADMIN_SECRET'] = secret
 
     cloudflared = _find_cloudflared()
     proc = _launch_cloudflared(cloudflared)

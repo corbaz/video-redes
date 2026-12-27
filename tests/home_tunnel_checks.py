@@ -41,6 +41,19 @@ class HomeTunnelSecretTests(unittest.TestCase):
     def test_blank_dotenv_value_stays_empty_so_it_is_prompted(self):
         self.assertEqual(self.load("ADMIN_SECRET=\n").ADMIN_SECRET, "")
 
+    def test_the_pid_is_saved_before_asking_for_the_secret(self):
+        # tunnel-off.bat and the tray icon find the process by its saved PID.
+        module = self.load()
+        saved = []
+
+        def prompt(_text):
+            saved.append(Path(module._PID_FILE).read_text(encoding="utf-8"))
+            raise KeyboardInterrupt
+
+        with mock.patch("builtins.input", prompt), self.assertRaises(KeyboardInterrupt):
+            module.main()
+        self.assertEqual(saved, [str(os.getpid())])
+
 
 if __name__ == "__main__":
     unittest.main()
