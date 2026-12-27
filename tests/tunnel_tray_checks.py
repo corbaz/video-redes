@@ -96,6 +96,40 @@ class TunnelTrayTests(unittest.TestCase):
         self.assertIn("after failing: Video Redes: no se pudo", output)
         self.assertEqual(len((self.scratch / "scripts" / "calls").read_text().split()), 2)
 
+    def fail_to_stop(self, on_tick=""):
+        """A tray whose first shutdown failed; it keeps failing while "stuck" exists."""
+        (self.scratch / "stuck").touch()
+        (self.scratch / "scripts" / "stop-tunnel.ps1").write_text(
+            "param($Port)\nif (Test-Path \"$PSScriptRoot\\..\\stuck\") { exit 1 }\nexit 0\n", encoding="ascii")
+        tray = self.start_tray(self.CLICK_OFF + "; if ($notify.Text -like '*no se pudo*') "
+                               "{ [IO.File]::WriteAllText('failed', '') }; " + on_tick)
+        deadline = time.monotonic() + 20
+        while not (self.scratch / "failed").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue((self.scratch / "failed").exists(), "the failure was never shown")
+        return tray
+
+    def kill(self, proc):
+        subprocess.run(["taskkill", "/f", "/t", "/pid", str(proc.pid)], capture_output=True, check=True)
+
+    def test_after_a_failed_shutdown_the_icon_still_notices_the_tunnel_closing(self):
+        tunnel = self.start_tunnel()
+        tray = self.fail_to_stop()
+        (self.scratch / "stuck").unlink()
+        self.kill(tunnel)
+        self.finish(tray, 20)
+        self.assertEqual(tray.returncode, 0)
+
+    def test_after_a_failed_shutdown_a_new_tunnel_is_shown_as_open(self):
+        tunnel = self.start_tunnel()
+        tray = self.fail_to_stop("if ((Test-Path 'second') -and $notify.Text -like '*abierto*') "
+                                 "{ Write-Host 'open again'; [System.Windows.Forms.Application]::Exit() }")
+        self.kill(tunnel)
+        (self.scratch / "second").touch()
+        self.url_file.unlink()
+        self.start_tunnel()
+        self.assertIn("open again", self.finish(tray, 20))
+
     def test_a_tunnel_that_is_still_opening_is_not_shown_as_open(self):
         # Left over from a previous run that ended abruptly.
         self.url_file.write_text("https://old.example.com", encoding="utf-8")

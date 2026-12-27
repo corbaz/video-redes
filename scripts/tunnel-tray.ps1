@@ -16,8 +16,9 @@ $iconOpen = New-Object System.Drawing.Icon (Join-Path $root 'video-redes.ico')
 $iconOff = New-Object System.Drawing.Icon (Join-Path $root 'video-redes-off.ico')
 
 # seen: ya se vio el túnel corriendo. stopping: el apagado en curso. failed: el
-# último apagado no se pudo confirmar. exitAt: cuándo quitar el ícono.
-$state = @{ seen = $false; stopping = $null; failed = $false; exitAt = $null; deadline = (Get-Date).AddMinutes(5) }
+# PID que seguía abierto (0 si ninguno) cuando no se pudo confirmar el apagado.
+# rechecked: ya se volvió a comprobar solo. exitAt: cuándo quitar el ícono.
+$state = @{ seen = $false; stopping = $null; failed = $null; rechecked = $false; exitAt = $null; deadline = (Get-Date).AddMinutes(5) }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $status = $menu.Items.Add('')
@@ -54,6 +55,15 @@ function Test-Open($Process) {
     return ($url -and $url.Length -gt 0 -and $url.LastWriteTime -ge $Process.StartTime)
 }
 
+function Start-Shutdown {
+    $off.Enabled = $false
+    Show-State 'apagando...' $iconOff
+    $script = Join-Path $PSScriptRoot 'stop-tunnel.ps1'
+    $state.stopping = Start-Process -PassThru -WindowStyle Hidden -FilePath (Get-Process -Id $PID).Path `
+        -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Port $Port"
+    [void]$state.stopping.Handle  # sin esto, ExitCode queda vacío
+}
+
 function Update-Tray {
     if ($state.exitAt) {
         if ((Get-Date) -gt $state.exitAt) { [System.Windows.Forms.Application]::Exit() }
@@ -64,15 +74,27 @@ function Update-Tray {
         $closed = $state.stopping.ExitCode -eq 0
         $state.stopping = $null
         if ($closed) { Close-Tray 'El túnel se apagó.'; return }
-        $state.failed = $true
+        $state.failed = [int](Get-TunnelProcess).Id
         $off.Enabled = $true
         Show-State 'no se pudo confirmar el apagado' $iconOpen
         $notify.ShowBalloonTip(8000, 'Video Redes', 'No se pudo confirmar el apagado: el túnel puede seguir abierto. Prueba otra vez.', 'Warning')
         return
     }
-    if ($state.failed) { return }
 
     $process = Get-TunnelProcess
+    if ($null -ne $state.failed) {
+        if ($process -and $process.Id -ne $state.failed) {
+            $state.failed = $null  # se abrió otro túnel
+            $state.rechecked = $false
+        } elseif ($process -or $state.rechecked) {
+            return
+        } else {
+            # Se cerró desde otro lado: comprobar una sola vez que no quede nada.
+            $state.rechecked = $true
+            Start-Shutdown
+            return
+        }
+    }
     if ($process) {
         $state.seen = $true
         if (Test-Open $process) { Show-State 'túnel abierto' $iconOpen } else { Show-State 'abriendo el túnel...' $iconOff }
@@ -83,14 +105,7 @@ function Update-Tray {
     }
 }
 
-$off.Add_Click({
-    $off.Enabled = $false
-    Show-State 'apagando...' $iconOff
-    $script = Join-Path $PSScriptRoot 'stop-tunnel.ps1'
-    $state.stopping = Start-Process -PassThru -WindowStyle Hidden -FilePath (Get-Process -Id $PID).Path `
-        -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Port $Port"
-    [void]$state.stopping.Handle  # sin esto, ExitCode queda vacío
-})
+$off.Add_Click({ $state.rechecked = $false; Start-Shutdown })
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000

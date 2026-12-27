@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -73,6 +74,7 @@ class StopTunnelTests(unittest.TestCase):
     def test_the_launcher_identifies_the_project_in_the_command_line(self):
         launcher = (SCRIPT.parents[1] / "tunnel.bat").read_text(encoding="ascii")
         self.assertIn('python -u "%CD%\\home_tunnel.py"', launcher)
+        self.assertIn('python "%CD%\\src\\server.py"', launcher)
 
     def test_a_reused_pid_of_another_program_is_left_alone(self):
         other = self.start_python("other_program.py")
@@ -87,28 +89,26 @@ class StopTunnelTests(unittest.TestCase):
         self.assertIsNone(longer_port.poll())
         self.assertIsNone(other.poll())
 
-    def start_listener(self, name):
-        path = self.scratch / name
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(f"import socket, time\ns = socket.create_server(('127.0.0.1', {PORT}))\n"
-                        "print('ready', flush=True)\ntime.sleep(60)\n", encoding="utf-8")
-        proc = subprocess.Popen([sys.executable, "-u", name], cwd=self.scratch, stdout=subprocess.PIPE,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
-        self.addCleanup(proc.stdout.close)
-        self.addCleanup(proc.wait, 10)
-        self.addCleanup(subprocess.run, ["taskkill", "/f", "/t", "/pid", str(proc.pid)], capture_output=True)
-        self.assertEqual(proc.stdout.readline().strip(), b"ready")
-        return proc
-
-    def test_the_local_app_is_stopped(self):
-        app = self.start_listener("src/server.py")
+    def test_the_local_app_is_stopped_even_if_it_is_not_listening_yet(self):
+        (self.scratch / "src").mkdir()
+        app = self.start_python(str(self.scratch / "src" / "server.py"))
         self.stop()
         self.assert_stopped(app)
 
-    def test_another_program_using_the_port_is_left_alone(self):
-        other = self.start_listener("other_program.py")
+    def test_another_project_on_the_same_port_is_left_alone(self):
+        path = self.scratch / "other" / "src" / "server.py"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"import socket, time\ns = socket.create_server(('127.0.0.1', {PORT}))\n"
+                        "open('listening', 'w').close()\ntime.sleep(60)\n", encoding="utf-8")
+        others = [self.start([sys.executable, "-u", str(path)])]
+        deadline = time.monotonic() + 10
+        while not (self.scratch / "listening").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        # The same relative path every project with this layout uses.
+        (self.scratch / "src").mkdir()
+        others.append(self.start_python("src/server.py"))
         self.stop()
-        self.assertIsNone(other.poll())
+        self.assertEqual([p.poll() for p in others], [None, None])
 
     def test_nothing_is_closed_by_window_title(self):
         # Windows Terminal hosts every window in one process: closing the one with
