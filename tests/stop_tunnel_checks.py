@@ -57,6 +57,23 @@ class StopTunnelTests(unittest.TestCase):
         self.stop()
         self.assert_stopped(tunnel)
 
+    def test_every_copy_of_this_projects_tunnel_is_stopped(self):
+        # Opening tunnel.bat twice saves only the last PID, and any copy left
+        # alive would start cloudflared again.
+        other_project = self.scratch / "other"
+        other_project.mkdir()
+        first, second = (self.start_python(str(self.scratch / "home_tunnel.py")) for _ in range(2))
+        other = self.start_python(str(other_project / "home_tunnel.py"))
+        self.pid_file.write_text(str(second.pid), encoding="utf-8")
+        self.stop()
+        self.assert_stopped(first)
+        self.assert_stopped(second)
+        self.assertIsNone(other.poll())
+
+    def test_the_launcher_identifies_the_project_in_the_command_line(self):
+        launcher = (SCRIPT.parents[1] / "tunnel.bat").read_text(encoding="ascii")
+        self.assertIn('python -u "%CD%\\home_tunnel.py"', launcher)
+
     def test_a_reused_pid_of_another_program_is_left_alone(self):
         other = self.start_python("other_program.py")
         self.pid_file.write_text(str(other.pid), encoding="utf-8")
