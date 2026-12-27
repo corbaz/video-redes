@@ -15,10 +15,11 @@ if (-not $first) { exit 0 }
 $iconOpen = New-Object System.Drawing.Icon (Join-Path $root 'video-redes.ico')
 $iconOff = New-Object System.Drawing.Icon (Join-Path $root 'video-redes-off.ico')
 
-# seen: ya se vio el túnel corriendo. stopping: el apagado en curso. failed: el
+# seen: ya se vio el túnel corriendo. stopping: el apagado en curso, y
+# target el PID que intenta cerrar. failed: el
 # PID que seguía abierto (0 si ninguno) cuando no se pudo confirmar el apagado.
 # rechecked: ya se volvió a comprobar solo. exitAt: cuándo quitar el ícono.
-$state = @{ seen = $false; stopping = $null; failed = $null; rechecked = $false; exitAt = $null; deadline = (Get-Date).AddMinutes(5) }
+$state = @{ seen = $false; stopping = $null; target = 0; failed = $null; rechecked = $false; exitAt = $null; deadline = (Get-Date).AddMinutes(5) }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $status = $menu.Items.Add('')
@@ -56,6 +57,8 @@ function Test-Open($Process) {
 }
 
 function Start-Shutdown {
+    # Se anota al empezar: mientras tanto podría abrirse otro túnel.
+    $state.target = [int](Get-TunnelProcess).Id
     $off.Enabled = $false
     Show-State 'apagando...' $iconOff
     $script = Join-Path $PSScriptRoot 'stop-tunnel.ps1'
@@ -74,7 +77,7 @@ function Update-Tray {
         $closed = $state.stopping.ExitCode -eq 0
         $state.stopping = $null
         if ($closed) { Close-Tray 'El túnel se apagó.'; return }
-        $state.failed = [int](Get-TunnelProcess).Id
+        $state.failed = $state.target
         $off.Enabled = $true
         Show-State 'no se pudo confirmar el apagado' $iconOpen
         $notify.ShowBalloonTip(8000, 'Video Redes', 'No se pudo confirmar el apagado: el túnel puede seguir abierto. Prueba otra vez.', 'Warning')

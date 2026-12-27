@@ -38,8 +38,8 @@ function Stop-IfOurs([string]$Filter, [string]$Pattern, [bool]$ReportHidden = $t
 }
 
 # Los Python que ejecutan este archivo del proyecto. No avisa por los que ocultan su
-# linea de comandos: seria cualquiera que corra como administrador, y si fuera el
-# tunel lo delata su cloudflared.
+# linea de comandos: seria cualquiera que corra como administrador. Al tunel lo delata
+# su cloudflared, y a la app, el puerto.
 function Stop-Script([string]$File) {
     Stop-IfOurs "Name LIKE 'python%'" ([regex]::Escape((Join-Path $Root $File))) $false
 }
@@ -59,6 +59,13 @@ try {
 
     # Y la app local que abrio tunnel.bat.
     $stopped = (Stop-Script 'src\server.py') -and $stopped
+
+    # Si el puerto lo tiene un Python que oculta su linea de comandos, puede ser la app
+    # abierta como administrador.
+    $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    foreach ($id in @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)) {
+        $stopped = (Stop-IfOurs "ProcessId=$id" ([regex]::Escape((Join-Path $Root 'src\server.py')))) -and $stopped
+    }
 } catch {
     $stopped = $false
 }

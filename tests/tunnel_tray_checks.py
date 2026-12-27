@@ -100,7 +100,8 @@ class TunnelTrayTests(unittest.TestCase):
         """A tray whose first shutdown failed; it keeps failing while "stuck" exists."""
         (self.scratch / "stuck").touch()
         (self.scratch / "scripts" / "stop-tunnel.ps1").write_text(
-            "param($Port)\nif (Test-Path \"$PSScriptRoot\\..\\stuck\") { exit 1 }\nexit 0\n", encoding="ascii")
+            "param($Port)\nif (Test-Path \"$PSScriptRoot\\..\\slow\") { Start-Sleep 4 }\n"
+            "if (Test-Path \"$PSScriptRoot\\..\\stuck\") { exit 1 }\nexit 0\n", encoding="ascii")
         tray = self.start_tray(self.CLICK_OFF + "; if ($notify.Text -like '*no se pudo*') "
                                "{ [IO.File]::WriteAllText('failed', '') }; " + on_tick)
         deadline = time.monotonic() + 20
@@ -120,12 +121,18 @@ class TunnelTrayTests(unittest.TestCase):
         self.finish(tray, 20)
         self.assertEqual(tray.returncode, 0)
 
-    def test_after_a_failed_shutdown_a_new_tunnel_is_shown_as_open(self):
+    def test_a_tunnel_opened_during_the_recheck_is_shown_as_open(self):
         tunnel = self.start_tunnel()
-        tray = self.fail_to_stop("if ((Test-Path 'second') -and $notify.Text -like '*abierto*') "
+        tray = self.fail_to_stop("if ((Test-Path 'slow') -and $notify.Text -like '*apagando*') "
+                                 "{ [IO.File]::WriteAllText('rechecking', '') }; "
+                                 "if ((Test-Path 'rechecking') -and $notify.Text -like '*abierto*') "
                                  "{ Write-Host 'open again'; [System.Windows.Forms.Application]::Exit() }")
+        (self.scratch / "slow").touch()
         self.kill(tunnel)
-        (self.scratch / "second").touch()
+        deadline = time.monotonic() + 10
+        while not (self.scratch / "rechecking").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue((self.scratch / "rechecking").exists(), "the tray never checked again")
         self.url_file.unlink()
         self.start_tunnel()
         self.assertIn("open again", self.finish(tray, 20))

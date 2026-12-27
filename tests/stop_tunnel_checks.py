@@ -104,6 +104,7 @@ class StopTunnelTests(unittest.TestCase):
         deadline = time.monotonic() + 10
         while not (self.scratch / "listening").exists() and time.monotonic() < deadline:
             time.sleep(0.05)
+        self.assertTrue((self.scratch / "listening").exists(), "the other project never used the port")
         # The same relative path every project with this layout uses.
         (self.scratch / "src").mkdir()
         others.append(self.start_python("src/server.py"))
@@ -153,6 +154,16 @@ class StopTunnelTests(unittest.TestCase):
             with self.subTest(name=name, session=session):
                 self.pid_file.write_text("4321", encoding="utf-8")
                 self.assertEqual(self.stop_with_stubs(stub.format(query=query, name=name, session=session)), code)
+
+    def test_a_hidden_process_using_the_port_is_reported(self):
+        # The app opened as administrator and left alone, without its tunnel.
+        stub = ("function Get-NetTCPConnection {{ [pscustomobject]@{{ OwningProcess = 4321 }} }}; function taskkill {{}}; "
+                "function Get-CimInstance {{ if ($args -match 'ProcessId=4321') {{ [pscustomobject]@{{ ProcessId = 4321; "
+                "Name = '{name}'; SessionId = 1; CommandLine = {command} }} }} }}")
+        for name, command, code in (("python.exe", "$null", 1), ("node.exe", "$null", 0),
+                                    ("python.exe", "'python C:\\other\\src\\server.py'", 0)):
+            with self.subTest(name=name, command=command):
+                self.assertEqual(self.stop_with_stubs(stub.format(name=name, command=command)), code)
 
     def batch_copy(self):
         """tunnel-off.bat pointing to the scratch folder."""
