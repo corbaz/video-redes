@@ -110,9 +110,11 @@ c:\www\video-redes\
 │   ├── threads_checks.py         # Tests de validación de links de Threads
 │   ├── home_tunnel_checks.py     # Tests de la lectura de ADMIN_SECRET desde .env
 │   ├── share_video_checks.py     # Tests de la versión liviana para compartir
-│   └── stop_tunnel_checks.py     # Tests del apagado del túnel (procesos de prueba)
+│   ├── stop_tunnel_checks.py     # Tests del apagado del túnel (procesos de prueba)
+│   └── tunnel_tray_checks.py     # Tests del ícono junto al reloj (túnel de prueba)
 ├── scripts/
-│   ├── stop-tunnel.ps1           # Cierra solo el túnel de esta app (lo usa tunnel-off.bat)
+│   ├── stop-tunnel.ps1           # Cierra solo el túnel y la app de este proyecto
+│   ├── tunnel-tray.ps1           # Ícono junto al reloj, con el apagado en el clic derecho
 │   └── hooks/pre-commit          # Hook que estampa la versión (copiar a .git/hooks/)
 ├── mobile/                       # App Android (cáscara Capacitor sobre la URL de Railway)
 │   ├── capacitor.config.json     # server.url apunta a Railway → la web no requiere recompilar
@@ -379,9 +381,14 @@ otro, definir `PORT` antes de ejecutar `tunnel.bat`, `tunnel-status.bat` y
 
 | Archivo | Qué hace |
 |---|---|
-| `tunnel.bat` | Enciende la app local y el túnel |
+| `tunnel.bat` | Enciende la app local y el túnel, y muestra un ícono junto al reloj |
 | `tunnel-status.bat` | Muestra si están andando |
 | `tunnel-off.bat` | Apaga los dos sin tocar otros programas |
+
+**Ícono junto al reloj:** está visible mientras el túnel está abierto. Con clic
+derecho → **Apagar túnel** se cierran el túnel y la app. El ícono se va solo cuando el
+túnel se cierra, también si se cerró desde otro lado. Windows suele guardar los íconos
+nuevos en la flecha **^**; para verlo siempre, arrástralo desde ahí hasta la barra.
 
 `tunnel-off.bat` termina con **"Listo"** cuando comprobó que no quedó nada abierto.
 Si dice **"ATENCION"**, no pudo confirmarlo y el túnel puede seguir abierto:
@@ -754,9 +761,12 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
   mensaje que culpaba al navegador. Si la conversión se traba o no hay turno, se
   entrega el original en vez de quedar esperando.
 - **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app y avisa si no pudo; antes podía
-  cerrar otro programa que hubiera heredado el número de proceso, o túneles de otros proyectos.
+  cerrar otro programa que hubiera heredado el número de proceso, túneles de otros proyectos o
+  todas las ventanas de Windows Terminal.
+- **Ícono junto al reloj:** muestra que el túnel está abierto y permite apagarlo con clic
+  derecho (`scripts/tunnel-tray.ps1`).
 - **Tests:** `facebook_story_checks.py`, `threads_checks.py`, `home_tunnel_checks.py`,
-  `share_video_checks.py` y `stop_tunnel_checks.py`. Cada archivo se ejecuta por
+  `share_video_checks.py`, `stop_tunnel_checks.py` y `tunnel_tray_checks.py`. Cada archivo se ejecuta por
   separado, por ejemplo `python tests/share_video_checks.py`.
 
 ---
