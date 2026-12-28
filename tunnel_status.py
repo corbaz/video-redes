@@ -4,6 +4,7 @@
 
 import os
 import socket
+import time
 
 import requests
 
@@ -21,8 +22,11 @@ def _app_local_up():
 
 
 def _connected():
-    """home_tunnel.py deja ese archivo con contenido mientras tiene conexión."""
+    """home_tunnel.py reescribe ese archivo cada pocos segundos mientras tiene conexión.
+    Si lleva un minuto igual, el programa se cerró sin llegar a borrarlo."""
     try:
+        if time.time() - os.path.getmtime(_URL_FILE) > 60:
+            return False
         with open(_URL_FILE, encoding='utf-8') as f:
             return bool(f.read().strip())
     except OSError:

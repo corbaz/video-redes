@@ -16,6 +16,9 @@ from unittest import mock
 from home_link_checks import SECRET, THREADS, PublicSiteCase, home_link, server
 
 HOME_TUNNEL = Path(__file__).resolve().parents[1] / "home_tunnel.py"
+sys.path.insert(0, str(HOME_TUNNEL.parent))
+
+import tunnel_status
 
 
 class HomeTunnelSecretTests(unittest.TestCase):
@@ -205,6 +208,48 @@ class HomePcTests(PublicSiteCase):
             self.assertTrue(self.visit(THREADS + "mal")["server_off"])
         self.assertTrue(self.visit(THREADS + "bien")["success"])
 
+    def test_an_unexpected_answer_from_the_site_does_not_stop_it(self):
+        shapes = [[], {"job": {"url": "u"}}, {"job": [1]}, {"job": {"id": "1"}}]
+        original = server.VideoDownloaderHandler.handle_home_next
+
+        def answer(handler):
+            if shapes:
+                handler._read_home_request()
+                handler.send_json_response(shapes.pop(0))
+            else:
+                original(handler)
+
+        with mock.patch.object(server.VideoDownloaderHandler, "handle_home_next", answer):
+            self.start()
+            self.wait_for(self.is_open, "did not recover", 25)
+            self.assertTrue(self.visit()["success"])
+        self.assertEqual(self.text().count("[!]"), 1)
+
+    def test_an_answer_the_site_rejects_is_explained_and_not_solved_again(self):
+        self.local_answer = lambda url: ["not an object"] if url.endswith("lista") else {"title": "a" * 5000}
+        self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        with mock.patch.object(server, "HOME_REQUEST_MAX_BYTES", 2000):
+            for url in (THREADS + "lista", THREADS + "enorme"):
+                with self.subTest(url=url):
+                    self.asked.clear()
+                    self.assertTrue(self.visit(url)["server_off"])
+                    self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.text().count("[X]"), 2)
+
+    def test_the_open_mark_of_a_previous_run_is_cleared(self):
+        self.open_mark.write_text("https://example.com", encoding="utf-8")
+        self.close_site(self.local_app)
+        self.start()
+        self.wait_for(lambda: not self.is_open(), "still shown as open")
+
+    def test_the_open_mark_is_kept_up_to_date(self):
+        # tunnel-status.bat only trusts a recent one, and another copy can clear it.
+        self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        self.open_mark.write_text("", encoding="utf-8")
+        self.wait_for(self.is_open, "the mark was not written again", 6)
+
     def test_a_wrong_secret_is_explained_and_never_printed(self):
         proc = self.start(secret="equivocada-123")
         self.wait_for(lambda: "ADMIN_SECRET" in self.text(), "the reason was not given")
@@ -218,6 +263,21 @@ class HomePcTests(PublicSiteCase):
         self.wait_for(lambda: "[!]" in self.text(), "no reason was given")
         time.sleep(7)
         self.assertEqual(self.text().count("[!]"), 1)
+
+
+class TunnelStatusTests(unittest.TestCase):
+    def test_only_a_recent_mark_counts_as_connected(self):
+        mark = Path(tempfile.mkdtemp()) / ".tunnel_url"
+        self.addCleanup(shutil.rmtree, mark.parent, ignore_errors=True)
+        with mock.patch.object(tunnel_status, "_URL_FILE", str(mark)):
+            self.assertFalse(tunnel_status._connected())
+            mark.write_text("", encoding="utf-8")
+            self.assertFalse(tunnel_status._connected())
+            mark.write_text("https://example.com", encoding="utf-8")
+            self.assertTrue(tunnel_status._connected())
+            old = time.time() - 120  # the program was killed: nobody cleared the mark
+            os.utime(mark, (old, old))
+            self.assertFalse(tunnel_status._connected())
 
 
 if __name__ == "__main__":

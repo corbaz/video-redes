@@ -34,7 +34,8 @@ RETRY_SECONDS = 3
 SOLVE_SECONDS = 85   # Railway deja de esperar la respuesta a los 90
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-# Con contenido mientras hay conexión: el ícono de la barra muestra "abierto".
+# Con contenido mientras hay conexión, y se vuelve a escribir en cada pregunta a Railway:
+# lo leen el ícono de la barra y tunnel-status.bat.
 _URL_FILE = os.path.join(_HERE, '.tunnel_url')
 _PID_FILE = os.path.join(_HERE, '.tunnel_pid')
 _working = set()  # id de los links en curso: Railway vuelve a entregar los que falten acá
@@ -69,8 +70,9 @@ def _ask_for_job(wait):
         r = _post_to_railway('/api/home/next', {'wait': wait, 'working': list(_working)},
                              timeout=wait + 20)
         if r.status_code == 200:
-            return r.json()['job']
-    except (requests.RequestException, ValueError, KeyError):
+            job = r.json()['job']
+            return job and {'id': str(job['id']), 'url': str(job['url'])}
+    except (requests.RequestException, ValueError, KeyError, TypeError):
         raise NotConnected('No se pudo conectar con Railway')
     if r.status_code == 403:
         raise NotConnected('Railway rechazó la clave: revisa ADMIN_SECRET en el archivo .env')
@@ -79,7 +81,9 @@ def _ask_for_job(wait):
 
 def _work_on(job):
     try:
-        _send_result(job, _solve(job['url']))
+        if not _send_result(job, _solve(job['url'])):
+            print('[X] Railway no recibió la respuesta')
+            _send_result(job, None)  # si no, volvería a entregar el mismo link
     finally:
         _working.discard(job['id'])
 
@@ -98,13 +102,16 @@ def _solve(url):
 
 
 def _send_result(job, result):
-    for attempt in range(3):
+    """Devuelve si Railway la recibió."""
+    for pause in (1, 2, 0):
         try:
-            _post_to_railway('/api/home/result', {'id': job['id'], 'result': result}, timeout=20)
-            return
+            r = _post_to_railway('/api/home/result', {'id': job['id'], 'result': result}, timeout=20)
+            if r.status_code < 500:
+                return r.status_code == 200
         except requests.RequestException:
-            time.sleep(1 + attempt)
-    print('[X] No se pudo mandar la respuesta a Railway')
+            pass
+        time.sleep(pause)
+    return False
 
 
 def _stay_connected():
@@ -125,8 +132,8 @@ def _stay_connected():
             continue
         if not connected:
             connected, problem = True, None
-            _write_url_file(RAILWAY_URL)
             print(f'[OK] Conectado con {RAILWAY_URL}. Deja esta ventana abierta. (Ctrl+C para cortar)')
+        _write_url_file(RAILWAY_URL)
         if job:
             _working.add(job['id'])
             threading.Thread(target=_work_on, args=(job,), daemon=True).start()

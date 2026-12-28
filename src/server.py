@@ -1160,21 +1160,18 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
         lo responde y devuelve None."""
         try:
             length = int(self.headers.get('Content-Length') or 0)
-        except ValueError:
-            length = -1
-        if not 0 <= length <= HOME_REQUEST_MAX_BYTES:
-            self.send_json_response({'success': False, 'error': 'Pedido demasiado grande'}, 413)
-            return None
-        try:
-            data = json.loads(self.rfile.read(length).decode('utf-8'))
-        except ValueError:
+            if length > HOME_REQUEST_MAX_BYTES:
+                self.send_json_response({'success': False, 'error': 'Pedido demasiado grande'}, 413)
+                return None
+            data = json.loads(self.rfile.read(max(length, 0)).decode('utf-8'))
+        except (ValueError, RecursionError):
             data = None
         if not isinstance(data, dict):
             self.send_json_response({'success': False, 'error': 'JSON inválido'}, 400)
             return None
         secret = data.get('secret')
         if (not ADMIN_SECRET or not isinstance(secret, str)
-                or not hmac.compare_digest(secret.encode('utf-8'), ADMIN_SECRET.encode('utf-8'))):
+                or not hmac.compare_digest(secret.encode('utf-8', 'surrogatepass'), ADMIN_SECRET.encode('utf-8'))):
             self.send_json_response({'success': False, 'error': 'Clave incorrecta'}, 403)
             return None
         return data
@@ -1406,7 +1403,8 @@ async function save() {
     def send_json_response(self, data, status=200):
         """Envía respuesta JSON con headers apropiados"""
         try:
-            response = json.dumps(data, ensure_ascii=False).encode('utf-8')
+            # 'replace': un visitante puede mandar medio emoji (\ud800), que no se puede codificar.
+            response = json.dumps(data, ensure_ascii=False).encode('utf-8', 'replace')
 
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')

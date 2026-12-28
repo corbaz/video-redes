@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest import mock
 
@@ -32,8 +33,9 @@ class PublicSiteCase(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
-        server.logger.disabled = True
-        self.addCleanup(setattr, server.logger, "disabled", False)
+        for logger in (server.logger, home_link.logger):
+            logger.disabled = True
+            self.addCleanup(setattr, logger, "disabled", False)
         self.site = self.open_site()
 
     def open_site(self, port=0):
@@ -117,7 +119,7 @@ class HomeLinkTests(PublicSiteCase):
             self.assertEqual([visitor.result(10)["title"] for visitor in visitors], urls)
 
     def test_only_the_secret_gives_access(self):
-        for secret in ("otra", "", None, 5, "clave-de-prueba-n"):
+        for secret in ("otra", "", None, 5, "clave-de-prueba-n", "\ud800"):
             with self.subTest(secret=secret):
                 self.assertEqual(self.next_job(wait=0, secret=secret).status_code, 403)
                 self.assertEqual(self.answer({"id": "x"}, {}, secret=secret).status_code, 403)
@@ -137,8 +139,14 @@ class HomeLinkTests(PublicSiteCase):
 
     def test_malformed_and_oversized_requests_are_rejected(self):
         url = self.address + "/api/home/next"
-        for body in (b"no es json", b"[]", b'"x"'):
+        for body in (b"no es json", b"[]", b'"x"', b"[" * 100000):
             self.assertEqual(requests.post(url, data=body, timeout=10).status_code, 400)
+        for length in ("x", "-1", ""):
+            with self.subTest(length=length):  # requests would correct it
+                connection = HTTPConnection("127.0.0.1", self.site.server_port, timeout=10)
+                self.addCleanup(connection.close)
+                connection.request("POST", "/api/home/next", headers={"Content-Length": length})
+                self.assertEqual(connection.getresponse().status, 400)
         huge = json.dumps({"secret": SECRET, "x": "a" * (server.HOME_REQUEST_MAX_BYTES + 1)}).encode()
         try:
             self.assertEqual(requests.post(url, data=huge, timeout=10).status_code, 413)
@@ -184,6 +192,34 @@ class HomeLinkTests(PublicSiteCase):
             with self.subTest(working=working):
                 answer = self.post("/api/home/next", {"secret": SECRET, "wait": 0, "working": working})
                 self.assertEqual((answer.status_code, answer.json()["job"]), (200, None))
+
+    def test_a_link_with_broken_text_does_not_block_the_rest(self):
+        # Half of an emoji: valid in JSON, impossible to encode.
+        self.next_job(wait=0)
+        broken = self.visit_in_background(THREADS + "\ud800")
+        job = self.next_job()
+        self.assertEqual(job.status_code, 200)
+        self.answer(job.json()["job"], {"success": False, "error": "no existe \ud800"})
+        self.assertIn("no existe", broken.result(10)["error"])
+
+    def test_the_log_says_why_a_link_was_not_solved(self):
+        def reason(answer=None):
+            home_link.logger.disabled = False
+            with self.assertLogs(home_link.logger) as logs:
+                visitor = self.visit_in_background()
+                if answer:
+                    answer(self.next_job().json()["job"])
+                visitor.result(10)
+            return logs.output[-1]
+
+        self.assertIn("no está conectada", reason())
+        self.next_job(wait=0)
+        self.assertIn("no pudo", reason(lambda job: self.answer(job, None)))
+        self.assertIn("resuelto", reason(lambda job: self.answer(job, {"success": True})))
+        self.assertIn("se desconectó", reason(lambda job: None))
+        self.next_job(wait=0)
+        with mock.patch.object(home_link, "GRACE_SECONDS", 60), mock.patch.object(home_link, "SOLVE_SECONDS", 1):
+            self.assertIn("tardó", reason(lambda job: None))
 
     def test_a_late_answer_is_ignored(self):
         self.next_job(wait=0)

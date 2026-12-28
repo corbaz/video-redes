@@ -21,7 +21,7 @@ function Get-Ours([string]$Filter, [string]$Pattern, [bool]$ReportHidden = $true
     Get-CimInstance Win32_Process -Filter $Filter -ErrorAction Stop |
         Where-Object {
             $_.CommandLine -match $Pattern -or
-            ($ReportHidden -and -not $_.CommandLine -and $_.SessionId -ne 0 -and $_.Name -like 'python*')
+            ($ReportHidden -and -not $_.CommandLine -and $_.SessionId -ne 0 -and $_.Name -match '^(python|cloudflared)')
         }
 }
 
@@ -46,12 +46,17 @@ function Stop-Script([string]$File) {
 
 $stopped = $true
 try {
+    # Primero home_tunnel.py: el de la version anterior relanzaba cloudflared.
     $saved = Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($saved -match '^\d{1,9}$') { $stopped = Stop-IfOurs "ProcessId=$saved" 'home_tunnel\.py' }
 
     # Si tunnel.bat se abrio dos veces, el archivo solo guarda el ultimo: se buscan
     # todos por la ruta de este proyecto.
     $stopped = (Stop-Script 'home_tunnel.py') -and $stopped
+
+    # Despues, un cloudflared que haya dejado abierto la version anterior, que lo usaba:
+    # su direccion publica volveria a mostrar la app al encenderla.
+    $stopped = (Stop-IfOurs "Name='cloudflared.exe'" "--url http://localhost:$Port(\s|$)") -and $stopped
 
     # Y la app local que abrio tunnel.bat.
     $stopped = (Stop-Script 'src\server.py') -and $stopped

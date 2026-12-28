@@ -5,13 +5,17 @@ manda la respuesta. Así no necesita una dirección pública. Todo vive en memor
 servidor reinicia, la PC vuelve a conectarse sola.
 """
 
+import logging
 import threading
 import time
 import uuid
 from collections import deque
 
+logger = logging.getLogger(__name__)
+
 POLL_SECONDS = 10   # cuánto se deja esperando a la PC cuando no hay links
 GRACE_SECONDS = 10  # la PC pregunta sin parar: pasado este silencio, está apagada
+SOLVE_SECONDS = 90  # cuánto se espera la respuesta de un link
 
 
 class HomeLink:
@@ -59,23 +63,32 @@ class HomeLink:
             self._changed.notify_all()
             return True
 
-    def resolve(self, url, seconds=90):
+    def resolve(self, url):
         """Espera a que la PC resuelva un link. None si está apagada, no pudo o tardó demasiado."""
-        deadline = time.monotonic() + seconds
+        started = time.monotonic()
         job = {'id': uuid.uuid4().hex, 'url': url, 'result': None, 'done': False}
         with self._changed:
             if not self._is_connected():
+                logger.warning("PC de casa: no está conectada")
                 return None
             self._jobs[job['id']] = job
             self._pending.append(job)
             self._changed.notify_all()
             try:
                 while not job['done']:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not self._is_connected():
+                    remaining = started + SOLVE_SECONDS - time.monotonic()
+                    if remaining <= 0:
+                        logger.warning("PC de casa: tardó más de %s s", SOLVE_SECONDS)
+                        return None
+                    if not self._is_connected():
+                        logger.warning("PC de casa: se desconectó antes de responder")
                         return None
                     # De a un segundo: si la PC se apaga, nadie avisa.
                     self._changed.wait(min(remaining, 1))
+                if job['result'] is None:
+                    logger.warning("PC de casa: no pudo resolver el link")
+                else:
+                    logger.info("PC de casa: link resuelto en %.1f s", time.monotonic() - started)
                 return job['result']
             finally:
                 del self._jobs[job['id']]

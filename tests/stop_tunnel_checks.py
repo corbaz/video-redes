@@ -32,6 +32,13 @@ class StopTunnelTests(unittest.TestCase):
         (self.scratch / name).write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
         return self.start([sys.executable, "-u", name])
 
+    def start_cloudflared(self, port):
+        # cmd.exe under another name: it only has to look like cloudflared.
+        exe = self.scratch / "cloudflared.exe"
+        if not exe.exists():
+            shutil.copy(os.environ["COMSPEC"], exe)
+        return self.start(f'"{exe}" /c ping -n 60 127.0.0.1 & rem tunnel --url http://localhost:{port}')
+
     def stop(self):
         result = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
@@ -73,6 +80,14 @@ class StopTunnelTests(unittest.TestCase):
         other = self.start_python("other_program.py")
         self.pid_file.write_text(str(other.pid), encoding="utf-8")
         self.stop()
+        self.assertIsNone(other.poll())
+
+    def test_only_this_projects_cloudflared_is_stopped(self):
+        # The previous version opened it, and it can outlive an update.
+        ours, longer_port, other = (self.start_cloudflared(p) for p in (PORT, f"{PORT}0", 3000))
+        self.stop()
+        self.assert_stopped(ours)
+        self.assertIsNone(longer_port.poll())
         self.assertIsNone(other.poll())
 
     def test_the_local_app_is_stopped_even_if_it_is_not_listening_yet(self):
@@ -134,7 +149,8 @@ class StopTunnelTests(unittest.TestCase):
             ("ProcessId", "python.exe", 1, 1),
             ("ProcessId", "python.exe", 0, 0),
             ("ProcessId", "notepad.exe", 1, 0),
-            ("cloudflared", "cloudflared.exe", 1, 0),
+            ("cloudflared", "cloudflared.exe", 1, 1),
+            ("cloudflared", "cloudflared.exe", 0, 0),
         ):
             with self.subTest(name=name, session=session):
                 self.pid_file.write_text("4321", encoding="utf-8")
