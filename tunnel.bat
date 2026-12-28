@@ -20,6 +20,7 @@ REM Icono junto al reloj. Start-Process lo abre sin dejar otra ventana.
 echo.
 echo Listo. Se abrieron 2 ventanas: "Video-Redes App" y "Video-Redes Tunnel".
 echo   - Para apagar o volver a encender: clic derecho en el icono junto al reloj
+echo     (si no lo ves, para apagar usa tunnel-off.bat)
 echo   - Para chequear: tunnel-status.bat
 echo.
 echo (Podes cerrar esta ventana; las otras dos siguen corriendo.)

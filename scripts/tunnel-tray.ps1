@@ -46,13 +46,20 @@ function Show-State([string]$Text, $Icon, [string]$Action) {
     $notify.Icon = $Icon
 }
 
+function Show-Message([string]$Text, [string]$Kind = 'Info') {
+    $notify.BalloonTipTitle = 'Video Redes'
+    $notify.BalloonTipText = $Text
+    $notify.BalloonTipIcon = $Kind
+    $notify.ShowBalloonTip(8000)
+}
+
 function Show-Off([string]$Message) {
     $state.seen = $false
     $state.failed = $null
     $state.rechecked = $false
     $state.deadline = $null
     Show-State 'túnel apagado' $iconOff 'encender'
-    $notify.ShowBalloonTip(4000, 'Video Redes', $Message, 'Info')
+    Show-Message $Message
 }
 
 # Windows reutiliza los PID: si el proceso empezó después de guardarse el número, es otro.
@@ -102,11 +109,16 @@ function Update-Tray {
         if (-not $state.stopping.HasExited) { return }
         $closed = $state.stopping.ExitCode -eq 0
         $state.stopping = $null
-        if ($state.opening) { Start-Launcher; return }
+        if ($state.opening) {
+            # Se enciende igual: es lo que se pidió, y al apagar se vuelve a intentar.
+            if (-not $closed) { Show-Message 'No se pudo cerrar algo que quedó abierto de antes. El túnel se abre igual; si falla, reinicia la PC.' 'Warning' }
+            Start-Launcher
+            return
+        }
         if ($closed) { Show-Off 'El túnel se apagó. Para encenderlo, clic derecho en este ícono.'; return }
         $state.failed = $state.target
         Show-State 'no se pudo confirmar el apagado' $iconOpen 'apagar'
-        $notify.ShowBalloonTip(8000, 'Video Redes', 'No se pudo confirmar el apagado: el túnel puede seguir abierto. Prueba otra vez.', 'Warning')
+        Show-Message 'No se pudo confirmar el apagado: el túnel puede seguir abierto. Prueba otra vez.' 'Warning'
         return
     }
 

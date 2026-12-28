@@ -141,6 +141,17 @@ class TunnelTrayTests(unittest.TestCase):
         self.finish(tray)
         self.assertIsNotNone(app.poll(), "a second copy of the app would stay open")
 
+    def test_turning_it_on_warns_about_something_that_could_not_be_closed(self):
+        tunnel = self.start_tunnel()
+        self.write_launcher()
+        (self.scratch / "scripts" / "stop-tunnel.ps1").write_text("param($Port)\nexit 1\n", encoding="ascii")
+        tray = self.start_tray("if ($notify.Text -like '*abierto*' -and -not $clicked.on) { [IO.File]::WriteAllText('seen', '') }"
+                               + self.CLICK_ON + "; if ($clicked.on -and $notify.Text -like '*abierto*') "
+                               f"{{ Write-Host \"open, message: $($notify.BalloonTipText)\"; {self.QUIT} }}")
+        self.wait_for(self.scratch / "seen")
+        self.kill(tunnel)
+        self.assertRegex(self.finish(tray), "open, message: No se pudo cerrar")
+
     def test_a_tunnel_that_does_not_open_can_be_turned_on_again(self):
         self.start_tunnel()
         self.write_launcher(opens=False)
@@ -195,7 +206,9 @@ class TunnelTrayTests(unittest.TestCase):
         return tray
 
     def kill(self, proc):
-        subprocess.run(["taskkill", "/f", "/t", "/pid", str(proc.pid)], capture_output=True, check=True)
+        # Its exit code says nothing: the parent may end by itself once its child is gone.
+        subprocess.run(["taskkill", "/f", "/t", "/pid", str(proc.pid)], capture_output=True)
+        proc.wait(10)
 
     def test_after_a_failed_shutdown_the_icon_still_notices_the_tunnel_closing(self):
         tunnel = self.start_tunnel()
@@ -252,6 +265,7 @@ class TunnelTrayTests(unittest.TestCase):
     def test_the_launcher_starts_the_icon(self):
         launcher = (ROOT / "tunnel.bat").read_text(encoding="ascii")
         self.assertIn("scripts\\tunnel-tray.ps1", launcher)
+        self.assertRegex(launcher, r"(?m)^echo .*tunnel-off\.bat", "the way out when the icon is not visible")
 
 
 if __name__ == "__main__":
