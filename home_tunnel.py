@@ -147,7 +147,7 @@ def _open_tunnel(cloudflared):
 def _wait_until_published(proc, url):
     """Espera a que la URL responda por primera vez."""
     print("Esperando a que Cloudflare active esa dirección. Puede tardar 15 minutos o más: "
-          "no cierres esta ventana.")
+          "no cierres esta ventana. Si en una hora no responde, se pide otra.")
     deadline = time.monotonic() + PUBLISH_SECONDS
     while proc.poll() is None and time.monotonic() < deadline:
         if _tunnel_alive(url):
