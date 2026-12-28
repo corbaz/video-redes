@@ -19,8 +19,8 @@ REM Icono junto al reloj. Start-Process lo abre sin dejar otra ventana.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Start-Process -WindowStyle Hidden -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File scripts\tunnel-tray.ps1 -Port %PORT%'"
 echo.
 echo Listo. Se abrieron 2 ventanas: "Video-Redes App" y "Video-Redes Tunnel".
-echo   - Para apagar todo:  clic derecho en el icono junto al reloj, o tunnel-off.bat
-echo   - Para chequear:     tunnel-status.bat
+echo   - Para apagar o volver a encender: clic derecho en el icono junto al reloj
+echo   - Para chequear: tunnel-status.bat
 echo.
 echo (Podes cerrar esta ventana; las otras dos siguen corriendo.)
 timeout /t 6 >nul

@@ -114,7 +114,7 @@ c:\www\video-redes\
 │   └── tunnel_tray_checks.py     # Tests del ícono junto al reloj (túnel de prueba)
 ├── scripts/
 │   ├── stop-tunnel.ps1           # Cierra solo el túnel y la app de este proyecto
-│   ├── tunnel-tray.ps1           # Ícono junto al reloj, con el apagado en el clic derecho
+│   ├── tunnel-tray.ps1           # Ícono junto al reloj: enciende y apaga con el clic derecho
 │   └── hooks/pre-commit          # Hook que estampa la versión (copiar a .git/hooks/)
 ├── mobile/                       # App Android (cáscara Capacitor sobre la URL de Railway)
 │   ├── capacitor.config.json     # server.url apunta a Railway → la web no requiere recompilar
@@ -385,10 +385,17 @@ otro, definir `PORT` antes de ejecutar `tunnel.bat`, `tunnel-status.bat` y
 | `tunnel-status.bat` | Muestra si están andando |
 | `tunnel-off.bat` | Apaga los dos sin tocar otros programas |
 
-**Ícono junto al reloj:** está visible mientras el túnel está abierto. Con clic
-derecho → **Apagar túnel** se cierran el túnel y la app. El ícono se va solo cuando el
-túnel se cierra, también si se cerró desde otro lado. Windows suele guardar los íconos
-nuevos en la flecha **^**; para verlo siempre, arrástralo desde ahí hasta la barra.
+**Ícono junto al reloj:** aparece al abrir `tunnel.bat` y se queda aunque apagues el
+túnel. Las opciones están en el clic derecho:
+
+| Ícono | Estado | Opciones |
+|---|---|---|
+| Rojo | Túnel abierto | **Apagar túnel** (cierra también la app) |
+| Gris | Túnel apagado, también si se cerró desde otro lado | **Encender túnel** o **Quitar ícono** |
+
+Mientras el túnel se está abriendo, el ícono también está gris. Windows suele guardar los
+íconos nuevos en la flecha **^**; para verlo siempre, arrástralo desde ahí hasta la barra.
+Después de reiniciar la PC, vuelve a aparecer cuando abres `tunnel.bat`.
 
 `tunnel-off.bat` termina con **"Listo"** cuando comprobó que no quedó nada abierto.
 Si dice **"ATENCION"**, no pudo confirmarlo y el túnel puede seguir abierto:
@@ -763,8 +770,8 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
 - **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app y avisa si no pudo; antes podía
   cerrar otro programa que hubiera heredado el número de proceso, túneles de otros proyectos o
   todas las ventanas de Windows Terminal.
-- **Ícono junto al reloj:** muestra que el túnel está abierto y permite apagarlo con clic
-  derecho (`scripts/tunnel-tray.ps1`).
+- **Ícono junto al reloj:** rojo con el túnel abierto y gris con el túnel apagado. Con clic
+  derecho se apaga y se vuelve a encender (`scripts/tunnel-tray.ps1`).
 - **Tests:** `facebook_story_checks.py`, `threads_checks.py`, `home_tunnel_checks.py`,
   `share_video_checks.py`, `stop_tunnel_checks.py` y `tunnel_tray_checks.py`. Cada archivo se ejecuta por
   separado, por ejemplo `python tests/share_video_checks.py`.
