@@ -1,28 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Backend residencial: abre el túnel Cloudflare hacia la app local y le avisa
-la URL a Railway para que reenvíe el contenido con login.
+"""Backend residencial: conecta tu PC con Railway para resolver el contenido con login.
 
 Corre en TU PC (IP residencial). Flujo:
-  1. Lanza `cloudflared tunnel --url http://localhost:<port>` y captura la URL
-     pública (https://xxx.trycloudflare.com).
-  2. Espera a que esa URL responda: Cloudflare puede tardar varios minutos en publicarla.
-  3. La registra en Railway (POST /api/admin/set-fallback con ADMIN_SECRET) y la
-     vuelve a registrar en cada control, por si Railway reinicia.
-  4. Si cloudflared se cae o la URL deja de responder, abre otro túnel.
+  1. Le pregunta a Railway si hay algún link para resolver y espera la respuesta. La
+     conexión la abre siempre la PC, así que no necesita una dirección pública.
+  2. Cuando llega un link, lo resuelve con la app local y manda el resultado.
+  3. Si se corta (o Railway reinicia), vuelve a conectarse solo.
 
-Requisitos: la app local ya escuchando en el puerto, y estas variables
-(por entorno o en el archivo .env de esta carpeta, que no se versiona):
+Requisitos: la app local escuchando en el puerto, y estas variables (por entorno o en
+el archivo .env de esta carpeta, que no se versiona):
   ADMIN_SECRET  -> la misma clave del panel admin de Railway
   RAILWAY_URL   -> https://redes-download.up.railway.app
 """
 
 import os
-import re
-import sys
+import socket
+import threading
 import time
-import shutil
-import subprocess
 
 import requests
 from dotenv import load_dotenv
@@ -31,195 +26,134 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
 LOCAL_PORT = int(os.environ.get('PORT', '8000'))
-RAILWAY_URL = os.environ.get('RAILWAY_URL', 'https://redes-download.up.railway.app')
+RAILWAY_URL = os.environ.get('RAILWAY_URL', 'https://redes-download.up.railway.app').rstrip('/')
 ADMIN_SECRET = os.environ.get('ADMIN_SECRET', '')
-HEARTBEAT_SECONDS = 120
-_URL_RE = re.compile(r'https://[a-z0-9-]+\.trycloudflare\.com')
 
+WAIT_SECONDS = 10    # cuánto se le pide a Railway que espere cuando no hay links
+RETRY_SECONDS = 3
+SOLVE_SECONDS = 85   # Railway deja de esperar la respuesta a los 90
 
-def _find_cloudflared():
-    exe = shutil.which('cloudflared')
-    if exe:
-        return exe
-    for base in (r'C:\Program Files (x86)\cloudflared', r'C:\Program Files\cloudflared'):
-        candidate = os.path.join(base, 'cloudflared.exe')
-        if os.path.isfile(candidate):
-            return candidate
-    print("[X] No encuentro cloudflared. Instalalo: winget install Cloudflare.cloudflared")
-    sys.exit(1)
-
-
-def register(url):
-    """Avisa la URL a Railway. Devuelve True si quedó registrada."""
-    try:
-        r = requests.post(
-            RAILWAY_URL.rstrip('/') + '/api/admin/set-fallback',
-            json={'secret': ADMIN_SECRET, 'url': url},
-            timeout=20,
-        )
-        ok = r.status_code == 200 and r.json().get('success')
-        print(f"{'[OK]' if ok else '[X]'} Registro en Railway: {r.status_code}")
-        return ok
-    except Exception as e:
-        print(f"[!] No se pudo registrar en Railway: {e}")
-        return False
-
-
-import threading
-
-CHECK_SECONDS = 30           # cada cuánto verificar que el túnel siga vivo
-# Cloudflare publica con demora el nombre de cada túnel nuevo: en diciembre de 2026 se
-# midieron unos 15 minutos (github.com/cloudflare/cloudflared/issues/1835). Pedir otro
-# túnel antes no ayuda: su nombre también empieza la espera de cero.
-PUBLISH_SECONDS = 60 * 60
-PUBLISH_CHECK_SECONDS = 10
 _HERE = os.path.dirname(os.path.abspath(__file__))
+# Con contenido mientras hay conexión: el ícono de la barra muestra "abierto".
 _URL_FILE = os.path.join(_HERE, '.tunnel_url')
 _PID_FILE = os.path.join(_HERE, '.tunnel_pid')
-_state = {'url': None}
-_state_lock = threading.Lock()
+_working = set()  # id de los links en curso: Railway vuelve a entregar los que falten acá
+
+
+class NotConnected(Exception):
+    """El motivo, para mostrarlo."""
 
 
 def _write_url_file(url):
     try:
         with open(_URL_FILE, 'w', encoding='utf-8') as f:
-            f.write(url or '')
-    except Exception:
+            f.write(url)
+    except OSError:
         pass
 
 
-def _watch_cloudflared(proc):
-    """Lee la salida de cloudflared y guarda la URL que le dieron."""
-    for line in proc.stdout:
-        m = _URL_RE.search(line)
-        if m:
-            new_url = m.group(0)
-            with _state_lock:
-                changed = new_url != _state['url']
-                _state['url'] = new_url
-            if changed:
-                print(f"\nURL pública: {new_url}")
+def _post_to_railway(path, data, timeout):
+    return requests.post(RAILWAY_URL + path, json={'secret': ADMIN_SECRET, **data}, timeout=timeout)
 
 
-def _tunnel_alive(url):
-    """Verifica que el túnel responda de verdad (no solo que cloudflared corra)."""
-    if not url:
-        return False
+def _check_local_app():
     try:
-        requests.get(url, timeout=8)
-        return True
-    except Exception:
-        return False
+        socket.create_connection(('127.0.0.1', LOCAL_PORT), timeout=3).close()
+    except OSError:
+        raise NotConnected(f'La app local no responde en el puerto {LOCAL_PORT}')
 
 
-def _launch_cloudflared(cloudflared):
-    print(f"Abriendo túnel hacia http://localhost:{LOCAL_PORT} ...")
-    proc = subprocess.Popen(
-        [cloudflared, 'tunnel', '--url', f'http://localhost:{LOCAL_PORT}'],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
-    )
-    threading.Thread(target=_watch_cloudflared, args=(proc,), daemon=True).start()
-    return proc
+def _ask_for_job(wait):
+    """Pregunta por un link. Devuelve {'id', 'url'}, o None si no hubo ninguno."""
+    try:
+        r = _post_to_railway('/api/home/next', {'wait': wait, 'working': list(_working)},
+                             timeout=wait + 20)
+        if r.status_code == 200:
+            return r.json()['job']
+    except (requests.RequestException, ValueError, KeyError):
+        raise NotConnected('No se pudo conectar con Railway')
+    if r.status_code == 403:
+        raise NotConnected('Railway rechazó la clave: revisa ADMIN_SECRET en el archivo .env')
+    raise NotConnected(f'Railway respondió con un error ({r.status_code})')
 
 
-def _wait_for_url(proc, seconds=40):
-    for _ in range(seconds * 2):
-        with _state_lock:
-            if _state['url']:
-                return True
-        if proc.poll() is not None:
-            return False
-        time.sleep(0.5)
-    return False
+def _work_on(job):
+    try:
+        _send_result(job, _solve(job['url']))
+    finally:
+        _working.discard(job['id'])
 
 
-def _open_tunnel(cloudflared):
-    """Lanza cloudflared. Devuelve (proceso, url); url es None si no la dio."""
-    with _state_lock:
-        _state['url'] = None
-    _write_url_file('')  # se escribe cuando responde: con ella, el ícono muestra "abierto"
-    proc = _launch_cloudflared(cloudflared)
-    _wait_for_url(proc)
-    with _state_lock:
-        return proc, _state['url']
+def _solve(url):
+    print(f'Resolviendo {url!r}')  # con !r: lo escribió un visitante y va a esta ventana
+    try:
+        # X-No-Forward: que la app local no se lo devuelva a Railway.
+        return requests.post(
+            f'http://127.0.0.1:{LOCAL_PORT}/api/extract', json={'url': url},
+            headers={'X-No-Forward': '1'}, timeout=SOLVE_SECONDS,
+        ).json()
+    except (requests.RequestException, ValueError) as e:
+        print(f'[X] La app local no pudo resolverlo ({type(e).__name__})')
+        return None  # Railway avisa que el servidor está apagado
 
 
-def _wait_until_published(proc, url):
-    """Espera a que la URL responda por primera vez."""
-    print("Esperando a que Cloudflare active esa dirección. Puede tardar 15 minutos o más: "
-          "no cierres esta ventana. Si en una hora no responde, se pide otra.")
-    deadline = time.monotonic() + PUBLISH_SECONDS
-    while proc.poll() is None and time.monotonic() < deadline:
-        if _tunnel_alive(url):
-            return True
-        time.sleep(PUBLISH_CHECK_SECONDS)
-    return False
-
-
-def _keep_watch(proc, url):
-    """Controla un túnel que ya respondió. Vuelve cuando hay que abrir otro."""
-    fails = 0
-    while fails < 2:
-        time.sleep(CHECK_SECONDS)
-        if proc.poll() is not None:
+def _send_result(job, result):
+    for attempt in range(3):
+        try:
+            _post_to_railway('/api/home/result', {'id': job['id'], 'result': result}, timeout=20)
             return
-        if _tunnel_alive(url):
-            fails = 0
-            register(url)  # renovar en Railway (por si reinició)
-        else:
-            fails += 1
-            print(f"[!] El túnel no responde (intento {fails}/2)")
+        except requests.RequestException:
+            time.sleep(1 + attempt)
+    print('[X] No se pudo mandar la respuesta a Railway')
+
+
+def _stay_connected():
+    connected = False
+    problem = None
+    while True:
+        try:
+            _check_local_app()
+            # Al conectar no se espera: así se sabe enseguida que Railway responde.
+            job = _ask_for_job(WAIT_SECONDS if connected else 0)
+        except NotConnected as e:
+            if str(e) != problem:
+                problem = str(e)
+                print(f'[!] {problem}. Sigo intentando...')
+            connected = False
+            _write_url_file('')
+            time.sleep(RETRY_SECONDS)
+            continue
+        if not connected:
+            connected, problem = True, None
+            _write_url_file(RAILWAY_URL)
+            print(f'[OK] Conectado con {RAILWAY_URL}. Deja esta ventana abierta. (Ctrl+C para cortar)')
+        if job:
+            _working.add(job['id'])
+            threading.Thread(target=_work_on, args=(job,), daemon=True).start()
 
 
 def main():
-    # Guardar el PID para que tunnel-off.bat y el ícono de la barra puedan detenerlo
-    # con seguridad (si no, la auto-reparación relanza cloudflared y nunca se apaga).
-    # Va antes de pedir la clave: esperando esa respuesta también se debe poder apagar.
+    # Guardar el PID para que tunnel-off.bat y el ícono de la barra puedan detenerlo con
+    # seguridad. Va antes de pedir la clave: esperándola también se debe poder apagar.
     try:
         with open(_PID_FILE, 'w', encoding='utf-8') as f:
             f.write(str(os.getpid()))
-    except Exception:
+    except OSError:
         pass
 
-    secret = ADMIN_SECRET or input("Clave admin (ADMIN_SECRET): ").strip()
-    globals()['ADMIN_SECRET'] = secret
-
-    cloudflared = _find_cloudflared()
-    proc, url = _open_tunnel(cloudflared)
-    if not url:
-        print("[X] No se capturó la URL del túnel. Revisá cloudflared.")
-        proc.terminate()
-        sys.exit(1)
+    global ADMIN_SECRET
+    ADMIN_SECRET = ADMIN_SECRET or input("Clave admin (ADMIN_SECRET): ").strip()
 
     try:
-        while True:
-            published = bool(url) and _wait_until_published(proc, url)
-            if published:
-                _write_url_file(url)
-                register(url)
-                print("Listo, el túnel está abierto. Dejá esta ventana abierta. (Ctrl+C para cortar)\n")
-                _keep_watch(proc, url)
-            if proc.poll() is not None:
-                print("[!] cloudflared se cerró; relanzando...")
-            else:
-                print("[!] La dirección no responde: abro otro túnel...")
-                proc.terminate()
-            # Si no llegó a abrirse, con pausa: Cloudflare rechaza a quien pide muchas seguidas.
-            time.sleep(2 if published else CHECK_SECONDS)
-            proc, url = _open_tunnel(cloudflared)
+        _stay_connected()
     except KeyboardInterrupt:
-        print("\nCortando túnel...")
+        print("\nCortando la conexión...")
     finally:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
         _write_url_file('')
-        for f in (_PID_FILE,):
-            try:
-                os.remove(f)
-            except Exception:
-                pass
+        try:
+            os.remove(_PID_FILE)
+        except OSError:
+            pass
 
 
 if __name__ == '__main__':

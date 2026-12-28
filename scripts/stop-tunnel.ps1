@@ -21,7 +21,7 @@ function Get-Ours([string]$Filter, [string]$Pattern, [bool]$ReportHidden = $true
     Get-CimInstance Win32_Process -Filter $Filter -ErrorAction Stop |
         Where-Object {
             $_.CommandLine -match $Pattern -or
-            ($ReportHidden -and -not $_.CommandLine -and $_.SessionId -ne 0 -and $_.Name -match '^(python|cloudflared)')
+            ($ReportHidden -and -not $_.CommandLine -and $_.SessionId -ne 0 -and $_.Name -like 'python*')
         }
 }
 
@@ -39,23 +39,19 @@ function Stop-IfOurs([string]$Filter, [string]$Pattern, [bool]$ReportHidden = $t
 
 # Los Python que ejecutan este archivo del proyecto. No avisa por los que ocultan su
 # linea de comandos: seria cualquiera que corra como administrador. Al tunel lo delata
-# su cloudflared, y a la app, el puerto.
+# su PID guardado, y a la app, el puerto.
 function Stop-Script([string]$File) {
     Stop-IfOurs "Name LIKE 'python%'" ([regex]::Escape((Join-Path $Root $File))) $false
 }
 
 $stopped = $true
 try {
-    # Primero home_tunnel.py, para que no relance cloudflared.
     $saved = Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($saved -match '^\d{1,9}$') { $stopped = Stop-IfOurs "ProcessId=$saved" 'home_tunnel\.py' }
 
     # Si tunnel.bat se abrio dos veces, el archivo solo guarda el ultimo: se buscan
     # todos por la ruta de este proyecto.
     $stopped = (Stop-Script 'home_tunnel.py') -and $stopped
-
-    # Despues, un cloudflared que haya quedado suelto en el puerto de esta app.
-    $stopped = (Stop-IfOurs "Name='cloudflared.exe'" "--url http://localhost:$Port(\s|$)") -and $stopped
 
     # Y la app local que abrio tunnel.bat.
     $stopped = (Stop-Script 'src\server.py') -and $stopped

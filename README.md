@@ -26,19 +26,20 @@ Es **un solo código** (este repo). GitHub lo guarda; corre en dos lugares a la 
                 │
                 │ contenido con login (Instagram/Facebook) o Threads
                 ▼
-   Tu PC (backend residencial, vía Cloudflare Tunnel)
+   Tu PC (backend residencial, conectada a Railway)
      IP de casa + cookie de Meta + navegador (Playwright)
 ```
 
 **Por qué:** Meta (Instagram/Facebook/Threads) bloquea las IPs de datacenter como la de Railway (HTTP 400 aunque la cookie sea válida). El pedido tiene que salir de una **IP residencial**. Entonces:
 
 - **Railway** es la única URL pública, siempre online. Sirve todo el contenido público (YouTube, TikTok, X, Pinterest, Twitch, LinkedIn, reels públicos).
-- Cuando un contenido exige login **o es de Threads**, Railway **reenvía el pedido a tu PC** (registrada vía Cloudflare Tunnel). Tu PC lo resuelve con IP residencial + cookie y devuelve el resultado. Transparente para el usuario.
+- Cuando un contenido exige login **o es de Threads**, Railway **se lo pasa a tu PC**, que está conectada esperando links. Tu PC lo resuelve con IP residencial + cookie y devuelve el resultado. Transparente para el usuario.
 - Si tu PC está apagada: lo público sigue andando; lo de login/Threads no, hasta que la prendas.
 
 Componentes:
-- `src/server.py` — endpoint `/api/admin/set-fallback` (tu PC registra su URL, protegido por `ADMIN_SECRET`) y reenvío automático en `handle_extract` cuando el resultado trae `needs_remote` o es login-gated.
-- `home_tunnel.py` — corre en tu PC: abre el túnel Cloudflare, espera a que la URL pública responda y la registra en Railway (la vuelve a registrar en cada control y cuando cambia).
+- `src/common/home_link.py` — en Railway: guarda los links pendientes y se los entrega a tu PC. `handle_extract` lo usa cuando el resultado trae `needs_remote` o exige login.
+- `src/server.py` — `/api/home/next` (tu PC pregunta si hay un link) y `/api/home/result` (manda la respuesta), protegidos por `ADMIN_SECRET`.
+- `home_tunnel.py` — corre en tu PC: se conecta con Railway, resuelve cada link con la app local y vuelve a conectarse solo si se corta. La conexión siempre la abre tu PC, así que no tiene una dirección pública.
 - `tunnel.bat` — un clic: levanta la app local + `home_tunnel.py`.
 - Playwright NO está en `requirements.txt` (Railway no lo instala); tu venv local sí lo tiene → por eso Threads corre solo en tu PC.
 
@@ -108,7 +109,8 @@ c:\www\video-redes\
 │   ├── routing_checks.py         # Tests del enrutado + diagnóstico de errores YouTube
 │   ├── facebook_story_checks.py  # Tests de detección/extracción de historias de Facebook
 │   ├── threads_checks.py         # Tests de validación de links de Threads
-│   ├── home_tunnel_checks.py     # Tests del túnel: ADMIN_SECRET y espera de la dirección
+│   ├── home_tunnel_checks.py     # Tests del programa de la PC contra el servidor real
+│   ├── home_link_checks.py       # Tests del lado de Railway: links pendientes y clave
 │   ├── share_video_checks.py     # Tests de la versión liviana para compartir
 │   ├── stop_tunnel_checks.py     # Tests del apagado del túnel (procesos de prueba)
 │   └── tunnel_tray_checks.py     # Tests del ícono junto al reloj (túnel de prueba)
@@ -122,7 +124,7 @@ c:\www\video-redes\
 │   ├── android/                  # Proyecto Gradle (versionado como respaldo)
 │   └── RedesDownloader-debug.apk # APK distribuible (versionado)
 ├── cookies/                      # (no versionado) *.txt de la extensión; se combinan solos
-├── home_tunnel.py                # Backend residencial: túnel Cloudflare + registro en Railway
+├── home_tunnel.py                # Backend residencial: conecta tu PC con Railway
 ├── tunnel.bat                    # Un clic: app local + túnel (para usar tu PC de backend)
 ├── tunnel-status.bat             # Muestra si la app y el túnel están andando
 ├── tunnel-off.bat                # Apaga la app y el túnel, y avisa si no pudo
@@ -363,11 +365,10 @@ copy scripts\hooks\pre-commit .git\hooks\pre-commit
 ```powershell
 .\tunnel.bat
 ```
-Esto levanta la app local **y** abre el túnel Cloudflare que la registra en
-Railway. Con esto andando en tu PC, el contenido con login (Instagram/Facebook)
+Esto levanta la app local **y** abre el túnel: la conexión de tu PC con Railway.
+Con esto andando en tu PC, el contenido con login (Instagram/Facebook)
 y Threads funciona desde la URL pública de Railway (celular incluido).
-Requiere `cloudflared` instalado (`winget install Cloudflare.cloudflared`) y la
-variable `ADMIN_SECRET` (la misma clave del panel admin de Railway) en un archivo
+Requiere la variable `ADMIN_SECRET` (la misma clave del panel admin de Railway) en un archivo
 `.env` en la raíz del proyecto (no se versiona):
 ```
 ADMIN_SECRET=tu_clave
@@ -393,10 +394,9 @@ túnel. Las opciones están en el clic derecho:
 | Rojo | Túnel abierto | **Apagar túnel** (cierra también la app) |
 | Gris | Túnel apagado, también si se cerró desde otro lado | **Encender túnel** o **Quitar ícono** |
 
-Mientras el túnel se está abriendo, el ícono también está gris. Cloudflare puede tardar
-15 minutos o más en activar la dirección ([demora conocida](https://github.com/cloudflare/cloudflared/issues/1835)):
-espera a que se ponga rojo, porque apagar y encender empieza la espera de cero. Windows suele guardar los
-íconos nuevos en la flecha **^**; para verlo siempre, arrástralo desde ahí hasta la barra.
+Mientras se conecta, el ícono también está gris; tarda unos segundos. Si no se pone rojo, el
+motivo está en la ventana "Video-Redes Tunnel". Windows suele guardar los íconos nuevos en la
+flecha **^**; para verlo siempre, arrástralo desde ahí hasta la barra.
 Después de reiniciar la PC, vuelve a aparecer cuando abres `tunnel.bat`.
 
 `tunnel-off.bat` termina con **"Listo"** cuando comprobó que no quedó nada abierto.
@@ -772,12 +772,14 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
 - **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app y avisa si no pudo; antes podía
   cerrar otro programa que hubiera heredado el número de proceso, túneles de otros proyectos o
   todas las ventanas de Windows Terminal.
-- **El túnel espera a Cloudflare:** antes, si la dirección tardaba más de un minuto en activarse,
-  pedía otra y volvía a empezar, sin abrirse nunca (`home_tunnel.py`).
+- **Conexión directa entre tu PC y Railway:** el túnel ya no usa Cloudflare, que demoraba 15 minutos
+  o más en activar cada dirección y rechazaba a quien pedía muchas. Ahora tu PC le pregunta a Railway
+  si hay links pendientes (`src/common/home_link.py`): conecta en segundos y no queda expuesta con
+  una dirección pública.
 - **Ícono junto al reloj:** rojo con el túnel abierto y gris con el túnel apagado. Con clic
   derecho se apaga y se vuelve a encender (`scripts/tunnel-tray.ps1`).
 - **Tests:** `facebook_story_checks.py`, `threads_checks.py`, `home_tunnel_checks.py`,
-  `share_video_checks.py`, `stop_tunnel_checks.py` y `tunnel_tray_checks.py`. Cada archivo se ejecuta por
+  `home_link_checks.py`, `share_video_checks.py`, `stop_tunnel_checks.py` y `tunnel_tray_checks.py`. Cada archivo se ejecuta por
   separado, por ejemplo `python tests/share_video_checks.py`.
 
 ---

@@ -1,15 +1,26 @@
 import importlib.util
+import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+
+from home_link_checks import SECRET, THREADS, PublicSiteCase, home_link, server
 
 HOME_TUNNEL = Path(__file__).resolve().parents[1] / "home_tunnel.py"
 
 
-class HomeTunnelCase(unittest.TestCase):
+class HomeTunnelSecretTests(unittest.TestCase):
+    """home_tunnel.py reads ADMIN_SECRET from the .env next to it."""
+
     def load(self, dotenv=None, environ=None):
         # Import a copy from a scratch directory so the real .env is never read.
         scratch = Path(tempfile.mkdtemp())
@@ -25,10 +36,6 @@ class HomeTunnelCase(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
         return module
-
-
-class HomeTunnelSecretTests(HomeTunnelCase):
-    """home_tunnel.py reads ADMIN_SECRET from the .env next to it."""
 
     def test_secret_is_read_from_dotenv(self):
         self.assertEqual(self.load("ADMIN_SECRET=from-file\n").ADMIN_SECRET, "from-file")
@@ -57,119 +64,160 @@ class HomeTunnelSecretTests(HomeTunnelCase):
         self.assertEqual(saved, [str(os.getpid())])
 
 
-class FakeCloudflared:
-    """Prints its address like the real one and stays open until it is stopped or `dies_at`."""
+class HomePcTests(PublicSiteCase):
+    """The program that runs at home, as tunnel.bat starts it, against the real public server."""
 
-    def __init__(self, world):
-        self.world, self.opened_at, self.stopped = world, world.now, False
-        self.url = f"https://name-{len(world.launched)}.trycloudflare.com"
-        has_address = len(world.launched) not in world.without_address
-        self.stdout = [f"INF |  {self.url}  |\n"] if has_address else ["ERR failed to request quick Tunnel\n"]
-        world.launched.append(self)
+    def setUp(self):
+        super().setUp()
+        polls = mock.patch.object(home_link, "POLL_SECONDS", 2)
+        polls.start()
+        self.addCleanup(polls.stop)
+        self.scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch, ignore_errors=True)
+        shutil.copy(HOME_TUNNEL, self.scratch)
+        self.open_mark = self.scratch / ".tunnel_url"
+        self.asked = []
+        self.local_answer = lambda url: {"success": True, "title": f"casa: {url}"}
+        self.local_app = self.open_local_app()
 
-    def poll(self):
-        died = self.world.dies_after is not None and self.world.now - self.opened_at >= self.world.dies_after
-        return 1 if self.stopped or died else None
+    def open_local_app(self, port=0):
+        case = self
 
-    def terminate(self):
-        self.stopped = True
+        class LocalApp(BaseHTTPRequestHandler):
+            def do_POST(self):
+                url = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["url"]
+                case.asked.append((self.path, url, self.headers.get("X-No-Forward")))
+                body = json.dumps(case.local_answer(url)).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
+            def log_message(self, *_args):
+                pass
 
-class HomeTunnelPublishTests(HomeTunnelCase):
-    """Cloudflare may take minutes to publish the name of a new tunnel. Time is simulated."""
+        app = ThreadingHTTPServer(("127.0.0.1", port), LocalApp)
+        threading.Thread(target=app.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(self.close_site, app)
+        return app
 
-    def run_main(self, answers, seconds, dies_after=None, without_address=()):
-        """Runs main() for some simulated seconds. answers(proc, age): whether that address answers."""
-        module = self.load("ADMIN_SECRET=x\n")
-        world = self
-        self.now, self.launched, self.dies_after = 0.0, [], dies_after
-        self.without_address = without_address
-        self.registered, self.url_file_log = [], []
-        url_file = Path(module._URL_FILE)
+    def start(self, secret=SECRET):
+        env = {**os.environ, "ADMIN_SECRET": secret, "PORT": str(self.local_app.server_port),
+               "RAILWAY_URL": self.address + "/", "PYTHONIOENCODING": "utf-8"}
+        self.log = self.scratch / "log"
+        with self.log.open("wb") as log:
+            proc = subprocess.Popen([sys.executable, "-u", str(self.scratch / "home_tunnel.py")], env=env,
+                                    stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        self.addCleanup(self.stop, proc)
+        return proc
 
-        class Clock:
-            @staticmethod
-            def monotonic():
-                return world.now
+    @staticmethod
+    def stop(proc):
+        if sys.platform == "win32":  # the interpreter of a virtual environment is a child process
+            subprocess.run(["taskkill", "/f", "/t", "/pid", str(proc.pid)], capture_output=True)
+        proc.kill()
+        proc.wait(10)
 
-            @staticmethod
-            def sleep(length):
-                world.now += length
-                world.url_file_log.append((world.now, url_file.read_text(encoding="utf-8") if url_file.exists() else None))
-                if world.now >= seconds:
-                    raise KeyboardInterrupt
+    def is_open(self):
+        return self.open_mark.exists() and bool(self.open_mark.read_text(encoding="utf-8"))
 
-        class InlineThread:
-            def __init__(self, target, args=(), daemon=None):
-                self.run = lambda: target(*args)
+    def wait_for(self, condition, what, seconds=15):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(f"{what}. Output:\n{self.log.read_text(encoding='utf-8')}")
+            time.sleep(0.05)
 
-            def start(self):
-                self.run()
+    def text(self):
+        return self.log.read_text(encoding="utf-8")
 
-        def get(url, timeout=None):
-            proc = next(p for p in self.launched if p.url == url)
-            if proc.stopped or not answers(proc, self.now - proc.opened_at):
-                raise module.requests.ConnectionError("the name does not exist")
+    def test_a_link_is_solved_at_home_as_soon_as_it_starts(self):
+        started = time.monotonic()
+        self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(self.visit()["title"], f"casa: {THREADS}")
+        self.assertEqual(self.asked, [("/api/extract", THREADS, "1")])
+        self.assertIn("[OK]", self.text())
 
-        def post(url, json=None, timeout=None):
-            self.registered.append((self.now, json["url"]))
-            return mock.Mock(status_code=200, json=lambda: {"success": True})
+    def test_it_stays_connected_while_a_slow_link_is_being_solved(self):
+        # Longer than the time after which a silent home PC counts as off.
+        def slow(url):
+            time.sleep(3 if url.endswith("lento") else 0)
+            return {"success": True, "title": url}
 
-        with mock.patch.object(module, "time", Clock), mock.patch.object(module.threading, "Thread", InlineThread), \
-                mock.patch.object(module.subprocess, "Popen", lambda *a, **k: FakeCloudflared(self)), \
-                mock.patch.object(module, "_find_cloudflared", lambda: "cloudflared"), \
-                mock.patch.object(module.requests, "get", get), mock.patch.object(module.requests, "post", post), \
-                mock.patch("builtins.print"):
-            module.main()
-        self.assertTrue(self.launched[-1].stopped, "cloudflared was left running")
-        self.assertFalse(Path(module._PID_FILE).exists())
-        self.assertFalse(url_file.exists() and url_file.read_text(encoding="utf-8"))
-        return module
+        self.local_answer = slow
+        self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        with ThreadPoolExecutor(1) as pool:
+            slow_visitor = pool.submit(self.visit, THREADS + "lento")
+            time.sleep(0.3)
+            started = time.monotonic()
+            self.assertEqual(self.visit(THREADS + "otro")["title"], THREADS + "otro")
+            self.assertLess(time.monotonic() - started, 2, "one link must not wait for another")
+            self.assertEqual(slow_visitor.result(15)["title"], THREADS + "lento")
 
-    def test_a_name_that_takes_minutes_keeps_the_same_tunnel(self):
-        self.run_main(lambda proc, age: age >= 45 * 60, 50 * 60)
-        self.assertEqual(len(self.launched), 1)
+    def test_it_comes_back_by_itself_when_the_site_restarts(self):
+        self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        port = self.site.server_port
+        self.close_site(self.site)
+        server.home_link = home_link.HomeLink()  # everything was in memory
+        self.wait_for(lambda: not self.is_open(), "still shown as open without the site", 40)
+        self.open_site(port)
+        self.wait_for(self.is_open, "did not connect again")
+        self.assertTrue(self.visit()["success"])
 
-    def test_the_address_is_announced_only_once_it_answers(self):
-        self.run_main(lambda proc, age: age >= 300, 400)
-        self.assertGreaterEqual(self.registered[0][0], 300)
-        self.assertLess(self.registered[0][0], 330)
-        self.assertEqual({text or "" for now, text in self.url_file_log if now < 300}, {""})
-        self.assertEqual(self.url_file_log[-1][1], self.launched[0].url)
+    def test_a_link_right_after_turning_off_and_on_is_solved(self):
+        first = self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        time.sleep(0.5)  # let it wait for links
+        self.stop(first)
+        self.open_mark.write_text("", encoding="utf-8")  # as stop-tunnel.ps1 leaves it
+        self.start()
+        self.wait_for(self.is_open, "never shown as open again")
+        started = time.monotonic()
+        self.assertTrue(self.visit()["success"])
+        self.assertLess(time.monotonic() - started, 6)
 
-    def test_a_tunnel_that_stops_answering_is_replaced(self):
-        self.run_main(lambda proc, age: proc is not self.launched[0] or age < 100, 400)
-        self.assertEqual(len(self.launched), 2)
-        self.assertLess(self.launched[1].opened_at, 200)
-        self.assertTrue(self.launched[0].stopped)
-        self.assertEqual(self.registered[-1][1], self.launched[1].url)
+    def test_a_link_cannot_send_codes_to_the_window(self):
+        self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        self.assertTrue(self.visit(THREADS + "\x1b]0;otro\x07")["success"])
+        self.assertIn("Resolviendo", self.text())
+        self.assertNotIn("\x1b", self.text())
 
-    def test_one_missed_check_does_not_replace_the_tunnel(self):
-        self.run_main(lambda proc, age: not 100 <= age < 130, 400)
-        self.assertEqual(len(self.launched), 1)
+    def test_it_is_not_open_while_the_local_app_is_down(self):
+        port = self.local_app.server_port
+        self.close_site(self.local_app)
+        self.start()
+        self.wait_for(lambda: "app local" in self.text(), "no reason was given")
+        self.assertFalse(self.is_open())
+        self.assertTrue(self.visit()["server_off"])
+        self.open_local_app(port)
+        self.wait_for(self.is_open, "did not notice the local app")
 
-    def test_a_name_that_is_never_published_is_replaced_in_the_end(self):
-        self.run_main(lambda proc, age: proc is not self.launched[0], 90 * 60)
-        self.assertEqual(len(self.launched), 2)
-        self.assertGreater(self.launched[1].opened_at, 45 * 60)
+    def test_an_app_that_fails_with_one_link_does_not_stop_the_rest(self):
+        self.local_answer = lambda url: {"success": True} if url.endswith("bien") else 1 / 0
+        self.start()
+        self.wait_for(self.is_open, "never shown as open")
+        with mock.patch.object(ThreadingHTTPServer, "handle_error"):
+            self.assertTrue(self.visit(THREADS + "mal")["server_off"])
+        self.assertTrue(self.visit(THREADS + "bien")["success"])
 
-    def test_cloudflared_closing_while_waiting_is_noticed(self):
-        self.run_main(lambda proc, age: False, 130, dies_after=60)
-        self.assertEqual(len(self.launched), 2)
-        self.assertEqual(self.registered, [])
+    def test_a_wrong_secret_is_explained_and_never_printed(self):
+        proc = self.start(secret="equivocada-123")
+        self.wait_for(lambda: "ADMIN_SECRET" in self.text(), "the reason was not given")
+        self.assertFalse(self.is_open())
+        self.assertIsNone(proc.poll(), "the window would close before anyone could read it")
+        self.assertNotIn("equivocada-123", self.text())
 
-    def test_cloudflared_closing_again_and_again_does_not_ask_for_addresses_nonstop(self):
-        self.run_main(lambda proc, age: False, 300, dies_after=1)
-        self.assertGreater(len(self.launched), 3)
-        self.assertLessEqual(len(self.launched), 300 / 30 + 1)
-
-    def test_it_recovers_when_no_address_is_given(self):
-        # Offline, or Cloudflare rejects the request.
-        self.run_main(lambda proc, age: proc is not self.launched[0] or age < 100, 700, without_address=(1, 2))
-        self.assertEqual(len(self.launched), 4)
-        self.assertEqual(self.registered[-1][1], self.launched[3].url)
-        gaps = [b.opened_at - a.opened_at for a, b in zip(self.launched[1:], self.launched[2:])]
-        self.assertGreaterEqual(min(gaps), 30)
+    def test_the_reason_is_not_repeated_on_every_attempt(self):
+        self.close_site(self.site)
+        self.start()
+        self.wait_for(lambda: "[!]" in self.text(), "no reason was given")
+        time.sleep(7)
+        self.assertEqual(self.text().count("[!]"), 1)
 
 
 if __name__ == "__main__":

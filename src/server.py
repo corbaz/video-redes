@@ -46,6 +46,7 @@ if _cookies_b64 and not os.environ.get('INSTAGRAM_COOKIES_FILE'):
 # Importar utilidades y extractores
 from common.cookies_util import combined_cookies_file, save_cookie_file
 from common import share_video
+from common.home_link import POLL_SECONDS, HomeLink
 from instagram.insta_extractor import InstagramExtractor
 from linkedin.linkedin_extractor import LinkedInExtractor
 from x.x_extractor import XExtractor
@@ -82,14 +83,11 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
 # Global dictionary to store download tasks
 download_tasks = {}
 
-# Backend residencial (tu PC vía túnel): cuando un video exige login y esta
-# instancia no puede (ej. Railway con IP de datacenter), reenvía el pedido a
-# esta URL, que la máquina de casa registra y refresca sola. En memoria: se
-# pierde si el proceso reinicia, y la máquina de casa la vuelve a mandar.
-_remote_fallback = {'url': None, 'updated_at': 0.0}
-# Vigencia de la URL registrada (segundos). Si la casa dejó de latir hace más
-# que esto, dejamos de reenviar (la PC probablemente está apagada).
-REMOTE_FALLBACK_TTL = 600
+# La PC de casa: cuando un video exige login y esta instancia no puede (ej. Railway,
+# con IP de datacenter), lo resuelve ella.
+home_link = HomeLink()
+# Tope de lo que se lee de la PC de casa. Una galería grande ocupa unos cientos de KB.
+HOME_REQUEST_MAX_BYTES = 5 * 1024 * 1024
 
 # Optional Netscape-format cookies file for Instagram authenticated downloads.
 # Works even when the browser is open and locking its cookie database.
@@ -946,8 +944,10 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
                 self.handle_extract()
             elif path == 'api/admin/cookies':
                 self.handle_admin_cookies_save()
-            elif path == 'api/admin/set-fallback':
-                self.handle_set_fallback()
+            elif path == 'api/home/next':
+                self.handle_home_next()
+            elif path == 'api/home/result':
+                self.handle_home_result()
             else:
                 logger.warning(f"Endpoint no encontrado: {path}")
                 self.send_error(404)
@@ -1099,13 +1099,13 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
             result = self.extract_video_info(url)
 
             # Si falló por exigir login (o es Threads, que necesita el navegador
-            # de casa) y hay un backend residencial vigente, reenviamos el pedido
-            # allá. El header X-No-Forward evita que la casa reenvíe de vuelta.
+            # de casa), se lo pasamos a la PC de casa. El header X-No-Forward evita
+            # que ella lo reenvíe de vuelta.
             if (not result.get('success')
                     and self.headers.get('X-No-Forward') != '1'
                     and (result.get('needs_remote')
                          or self._looks_login_gated(result.get('error', '')))):
-                forwarded = self._forward_to_remote(url)
+                forwarded = home_link.resolve(url)
                 if forwarded is not None:
                     result = forwarded
                 else:
@@ -1155,51 +1155,53 @@ class VideoDownloaderHandler(BaseHTTPRequestHandler):
             'registered users', 'requiere sesión', 'requiere sesion',
         ))
 
-    def _forward_to_remote(self, url):
-        """Reenvía la extracción al backend residencial (PC de casa) si hay una
-        URL vigente registrada. Devuelve el JSON de resultado o None."""
-        fb_url = _remote_fallback.get('url')
-        fresh = (time.time() - _remote_fallback.get('updated_at', 0)) < REMOTE_FALLBACK_TTL
-        if not fb_url or not fresh:
+    def _read_home_request(self):
+        """Lee un pedido de la PC de casa. Si no es válido o no trae ADMIN_SECRET,
+        lo responde y devuelve None."""
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= HOME_REQUEST_MAX_BYTES:
+            self.send_json_response({'success': False, 'error': 'Pedido demasiado grande'}, 413)
             return None
         try:
-            logger.info(f"↪️ Reenviando a backend residencial: {fb_url}")
-            r = requests.post(
-                fb_url.rstrip('/') + '/api/extract',
-                json={'url': url},
-                headers={'X-No-Forward': '1'},
-                timeout=90,
-            )
-            return r.json()
-        except Exception as e:
-            logger.warning(f"⚠️ Falló el reenvío al backend residencial: {e}")
-            return None
-
-    def handle_set_fallback(self):
-        """La PC de casa registra/renueva su URL de túnel acá (protegido por
-        ADMIN_SECRET). Railway la usa para reenviar el contenido con login."""
-        try:
-            content_length = int(self.headers['Content-Length'])
-            data = json.loads(self.rfile.read(content_length).decode('utf-8'))
-        except (json.JSONDecodeError, KeyError, ValueError):
+            data = json.loads(self.rfile.read(length).decode('utf-8'))
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
             self.send_json_response({'success': False, 'error': 'JSON inválido'}, 400)
-            return
-
-        secret = data.get('secret', '')
-        if not ADMIN_SECRET or not hmac.compare_digest(secret, ADMIN_SECRET):
+            return None
+        secret = data.get('secret')
+        if (not ADMIN_SECRET or not isinstance(secret, str)
+                or not hmac.compare_digest(secret.encode('utf-8'), ADMIN_SECRET.encode('utf-8'))):
             self.send_json_response({'success': False, 'error': 'Clave incorrecta'}, 403)
-            return
+            return None
+        return data
 
-        fb_url = (data.get('url') or '').strip()
-        _is_local = fb_url.startswith(('http://localhost', 'http://127.0.0.1'))
-        if not (fb_url.startswith('https://') or _is_local):
-            self.send_json_response({'success': False, 'error': 'URL inválida'}, 400)
+    def handle_home_next(self):
+        """La PC de casa pregunta si hay un link para resolver, y espera un rato."""
+        data = self._read_home_request()
+        if data is None:
             return
+        wait = data.get('wait')
+        if not isinstance(wait, (int, float)):
+            wait = POLL_SECONDS
+        working = data.get('working')
+        if not isinstance(working, list):
+            working = []
+        self.send_json_response({'success': True, 'job': home_link.next_job(wait, working)})
 
-        _remote_fallback['url'] = fb_url
-        _remote_fallback['updated_at'] = time.time()
-        logger.info(f"🏠 Backend residencial registrado: {fb_url}")
-        self.send_json_response({'success': True})
+    def handle_home_result(self):
+        """La PC de casa manda la respuesta de un link. null: no pudo resolverlo."""
+        data = self._read_home_request()
+        if data is None:
+            return
+        result = data.get('result')
+        if result is not None and not isinstance(result, dict):
+            self.send_json_response({'success': False, 'error': 'Respuesta inválida'}, 400)
+            return
+        self.send_json_response({'success': home_link.finish(str(data.get('id')), result)})
 
     def serve_admin_cookies_page(self):
         """Sirve un formulario simple para actualizar la cookie compartida
