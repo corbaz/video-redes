@@ -193,7 +193,8 @@ def main():
 
     try:
         while True:
-            if url and _wait_until_published(proc, url):
+            published = bool(url) and _wait_until_published(proc, url)
+            if published:
                 _write_url_file(url)
                 register(url)
                 print("Listo, el túnel está abierto. Dejá esta ventana abierta. (Ctrl+C para cortar)\n")
@@ -203,10 +204,9 @@ def main():
             else:
                 print("[!] La dirección no responde: abro otro túnel...")
                 proc.terminate()
-            time.sleep(2)
+            # Si no llegó a abrirse, con pausa: Cloudflare rechaza a quien pide muchas seguidas.
+            time.sleep(2 if published else CHECK_SECONDS)
             proc, url = _open_tunnel(cloudflared)
-            if not url:
-                time.sleep(CHECK_SECONDS)  # sin conexión, o Cloudflare rechaza por pedir muchos
     except KeyboardInterrupt:
         print("\nCortando túnel...")
     finally:

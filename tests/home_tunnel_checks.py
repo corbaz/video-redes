@@ -63,7 +63,8 @@ class FakeCloudflared:
     def __init__(self, world):
         self.world, self.opened_at, self.stopped = world, world.now, False
         self.url = f"https://name-{len(world.launched)}.trycloudflare.com"
-        self.stdout = [f"INF |  {self.url}  |\n"]
+        has_address = len(world.launched) not in world.without_address
+        self.stdout = [f"INF |  {self.url}  |\n"] if has_address else ["ERR failed to request quick Tunnel\n"]
         world.launched.append(self)
 
     def poll(self):
@@ -77,11 +78,12 @@ class FakeCloudflared:
 class HomeTunnelPublishTests(HomeTunnelCase):
     """Cloudflare may take minutes to publish the name of a new tunnel. Time is simulated."""
 
-    def run_main(self, answers, seconds, dies_after=None):
+    def run_main(self, answers, seconds, dies_after=None, without_address=()):
         """Runs main() for some simulated seconds. answers(proc, age): whether that address answers."""
         module = self.load("ADMIN_SECRET=x\n")
         world = self
         self.now, self.launched, self.dies_after = 0.0, [], dies_after
+        self.without_address = without_address
         self.registered, self.url_file_log = [], []
         url_file = Path(module._URL_FILE)
 
@@ -152,9 +154,22 @@ class HomeTunnelPublishTests(HomeTunnelCase):
         self.assertGreater(self.launched[1].opened_at, 15 * 60)
 
     def test_cloudflared_closing_while_waiting_is_noticed(self):
-        self.run_main(lambda proc, age: False, 90, dies_after=60)
+        self.run_main(lambda proc, age: False, 130, dies_after=60)
         self.assertEqual(len(self.launched), 2)
         self.assertEqual(self.registered, [])
+
+    def test_cloudflared_closing_again_and_again_does_not_ask_for_addresses_nonstop(self):
+        self.run_main(lambda proc, age: False, 300, dies_after=1)
+        self.assertGreater(len(self.launched), 3)
+        self.assertLessEqual(len(self.launched), 300 / 30 + 1)
+
+    def test_it_recovers_when_no_address_is_given(self):
+        # Offline, or Cloudflare rejects the request.
+        self.run_main(lambda proc, age: proc is not self.launched[0] or age < 100, 700, without_address=(1, 2))
+        self.assertEqual(len(self.launched), 4)
+        self.assertEqual(self.registered[-1][1], self.launched[3].url)
+        gaps = [b.opened_at - a.opened_at for a, b in zip(self.launched[1:], self.launched[2:])]
+        self.assertGreaterEqual(min(gaps), 30)
 
 
 if __name__ == "__main__":
