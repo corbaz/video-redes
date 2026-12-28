@@ -93,7 +93,7 @@ function Start-Shutdown {
 # Si solo se cerró el túnel, la app sigue abierta: sin limpiar antes habría dos copias.
 function Start-Opening {
     $state.opening = $true
-    Show-State 'abriendo el túnel...' $iconOff
+    Show-State 'abriendo, puede tardar minutos...' $iconOff
     Start-StopScript
 }
 
@@ -138,7 +138,7 @@ function Update-Tray {
     }
     if ($process) {
         $state.seen = $true
-        if (Test-Open $process) { Show-State 'túnel abierto' $iconOpen 'apagar' } else { Show-State 'abriendo el túnel...' $iconOff 'apagar' }
+        if (Test-Open $process) { Show-State 'túnel abierto' $iconOpen 'apagar' } else { Show-State 'abriendo, puede tardar minutos...' $iconOff 'apagar' }
     } elseif ($state.seen) {
         Show-Off 'El túnel se cerró. Para encenderlo, clic derecho en este ícono.'
     } elseif ($state.deadline -and (Get-Date) -gt $state.deadline) {
@@ -155,7 +155,7 @@ $timer.Interval = 1000
 $timer.Add_Tick({ Update-Tray })
 
 try {
-    Show-State 'abriendo el túnel...' $iconOff
+    Show-State 'abriendo, puede tardar minutos...' $iconOff
     $notify.Visible = $true
     Update-Tray
     $timer.Start()

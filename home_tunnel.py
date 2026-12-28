@@ -6,9 +6,10 @@ la URL a Railway para que reenvíe el contenido con login.
 Corre en TU PC (IP residencial). Flujo:
   1. Lanza `cloudflared tunnel --url http://localhost:<port>` y captura la URL
      pública (https://xxx.trycloudflare.com).
-  2. La registra en Railway (POST /api/admin/set-fallback con ADMIN_SECRET).
-  3. La re-registra cada 2 min (heartbeat), por si Railway reinicia.
-  4. Si cloudflared se cae, lo reinicia y actualiza la URL.
+  2. Espera a que esa URL responda: Cloudflare puede tardar varios minutos en publicarla.
+  3. La registra en Railway (POST /api/admin/set-fallback con ADMIN_SECRET) y la
+     vuelve a registrar en cada control, por si Railway reinicia.
+  4. Si cloudflared se cae o la URL deja de responder, abre otro túnel.
 
 Requisitos: la app local ya escuchando en el puerto, y estas variables
 (por entorno o en el archivo .env de esta carpeta, que no se versiona):
@@ -67,6 +68,11 @@ def register(url):
 import threading
 
 CHECK_SECONDS = 30           # cada cuánto verificar que el túnel siga vivo
+# Cloudflare publica con demora el nombre de cada túnel nuevo: en diciembre de 2026 se
+# vieron hasta 14 minutos (github.com/cloudflare/cloudflared/issues/1835). Pedir otro
+# túnel antes no ayuda: su nombre también empieza la espera de cero.
+PUBLISH_SECONDS = 20 * 60
+PUBLISH_CHECK_SECONDS = 10
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _URL_FILE = os.path.join(_HERE, '.tunnel_url')
 _PID_FILE = os.path.join(_HERE, '.tunnel_pid')
@@ -83,7 +89,7 @@ def _write_url_file(url):
 
 
 def _watch_cloudflared(proc):
-    """Lee la salida de cloudflared y registra cada URL nueva que aparezca."""
+    """Lee la salida de cloudflared y guarda la URL que le dieron."""
     for line in proc.stdout:
         m = _URL_RE.search(line)
         if m:
@@ -93,8 +99,6 @@ def _watch_cloudflared(proc):
                 _state['url'] = new_url
             if changed:
                 print(f"\nURL pública: {new_url}")
-                _write_url_file(new_url)
-                register(new_url)
 
 
 def _tunnel_alive(url):
@@ -129,6 +133,44 @@ def _wait_for_url(proc, seconds=40):
     return False
 
 
+def _open_tunnel(cloudflared):
+    """Lanza cloudflared. Devuelve (proceso, url); url es None si no la dio."""
+    with _state_lock:
+        _state['url'] = None
+    _write_url_file('')  # se escribe cuando responde: con ella, el ícono muestra "abierto"
+    proc = _launch_cloudflared(cloudflared)
+    _wait_for_url(proc)
+    with _state_lock:
+        return proc, _state['url']
+
+
+def _wait_until_published(proc, url):
+    """Espera a que la URL responda por primera vez."""
+    print("Esperando a que Cloudflare active esa dirección. Puede tardar varios minutos: "
+          "no cierres esta ventana.")
+    deadline = time.monotonic() + PUBLISH_SECONDS
+    while proc.poll() is None and time.monotonic() < deadline:
+        if _tunnel_alive(url):
+            return True
+        time.sleep(PUBLISH_CHECK_SECONDS)
+    return False
+
+
+def _keep_watch(proc, url):
+    """Controla un túnel que ya respondió. Vuelve cuando hay que abrir otro."""
+    fails = 0
+    while fails < 2:
+        time.sleep(CHECK_SECONDS)
+        if proc.poll() is not None:
+            return
+        if _tunnel_alive(url):
+            fails = 0
+            register(url)  # renovar en Railway (por si reinició)
+        else:
+            fails += 1
+            print(f"[!] El túnel no responde (intento {fails}/2)")
+
+
 def main():
     # Guardar el PID para que tunnel-off.bat y el ícono de la barra puedan detenerlo
     # con seguridad (si no, la auto-reparación relanza cloudflared y nunca se apaga).
@@ -143,49 +185,28 @@ def main():
     globals()['ADMIN_SECRET'] = secret
 
     cloudflared = _find_cloudflared()
-    proc = _launch_cloudflared(cloudflared)
-    if not _wait_for_url(proc):
+    proc, url = _open_tunnel(cloudflared)
+    if not url:
         print("[X] No se capturó la URL del túnel. Revisá cloudflared.")
         proc.terminate()
         sys.exit(1)
 
-    print("Listo. Dejá esta ventana abierta. (Ctrl+C para cortar)\n")
-
-    fails = 0
     try:
         while True:
-            time.sleep(CHECK_SECONDS)
-            # ¿cloudflared murió? relanzarlo.
+            if url and _wait_until_published(proc, url):
+                _write_url_file(url)
+                register(url)
+                print("Listo, el túnel está abierto. Dejá esta ventana abierta. (Ctrl+C para cortar)\n")
+                _keep_watch(proc, url)
             if proc.poll() is not None:
                 print("[!] cloudflared se cerró; relanzando...")
-                with _state_lock:
-                    _state['url'] = None
-                proc = _launch_cloudflared(cloudflared)
-                _wait_for_url(proc)
-                fails = 0
-                continue
-
-            with _state_lock:
-                url = _state['url']
-
-            if _tunnel_alive(url):
-                fails = 0
-                register(url)  # renovar en Railway (por si reinició)
             else:
-                fails += 1
-                print(f"[!] El túnel no responde (intento {fails}/2)")
-                if fails >= 2:
-                    print("[!] Túnel muerto: reinicio cloudflared para una URL nueva...")
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
-                    time.sleep(2)
-                    with _state_lock:
-                        _state['url'] = None
-                    proc = _launch_cloudflared(cloudflared)
-                    _wait_for_url(proc)
-                    fails = 0
+                print("[!] La dirección no responde: abro otro túnel...")
+                proc.terminate()
+            time.sleep(2)
+            proc, url = _open_tunnel(cloudflared)
+            if not url:
+                time.sleep(CHECK_SECONDS)  # sin conexión, o Cloudflare rechaza por pedir muchos
     except KeyboardInterrupt:
         print("\nCortando túnel...")
     finally:

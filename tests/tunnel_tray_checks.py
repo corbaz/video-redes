@@ -70,7 +70,9 @@ class TunnelTrayTests(unittest.TestCase):
                   "function Get-Available { ($menu.Items | Where-Object { $_.Text -and $_.Available -and $_.Enabled } | "
                   "ForEach-Object { $_.Text.Split(' ')[0] }) -join '+' }; "
                   "$probe = New-Object System.Windows.Forms.Timer; $probe.Interval = 300; "
-                  f"$probe.Add_Tick({{ {on_tick} }}); $probe.Start(); "
+                  # The messages would pop up on the screen of whoever runs the tests.
+                  "$mute = { function global:Show-Message($Text) { $notify.BalloonTipText = $Text } }; "
+                  f"$probe.Add_Tick({{ . $mute; {on_tick} }}); $probe.Start(); "
                   f". '{self.scratch / 'scripts' / 'tunnel-tray.ps1'}' -Port {PORT}")
         return self.start(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
 

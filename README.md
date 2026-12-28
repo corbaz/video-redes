@@ -38,7 +38,7 @@ Es **un solo código** (este repo). GitHub lo guarda; corre en dos lugares a la 
 
 Componentes:
 - `src/server.py` — endpoint `/api/admin/set-fallback` (tu PC registra su URL, protegido por `ADMIN_SECRET`) y reenvío automático en `handle_extract` cuando el resultado trae `needs_remote` o es login-gated.
-- `home_tunnel.py` — corre en tu PC: abre el túnel Cloudflare, captura la URL pública y la registra en Railway (re-registra cada 2 min y cuando la URL cambia).
+- `home_tunnel.py` — corre en tu PC: abre el túnel Cloudflare, espera a que la URL pública responda y la registra en Railway (la vuelve a registrar en cada control y cuando cambia).
 - `tunnel.bat` — un clic: levanta la app local + `home_tunnel.py`.
 - Playwright NO está en `requirements.txt` (Railway no lo instala); tu venv local sí lo tiene → por eso Threads corre solo en tu PC.
 
@@ -108,7 +108,7 @@ c:\www\video-redes\
 │   ├── routing_checks.py         # Tests del enrutado + diagnóstico de errores YouTube
 │   ├── facebook_story_checks.py  # Tests de detección/extracción de historias de Facebook
 │   ├── threads_checks.py         # Tests de validación de links de Threads
-│   ├── home_tunnel_checks.py     # Tests de la lectura de ADMIN_SECRET desde .env
+│   ├── home_tunnel_checks.py     # Tests del túnel: ADMIN_SECRET y espera de la dirección
 │   ├── share_video_checks.py     # Tests de la versión liviana para compartir
 │   ├── stop_tunnel_checks.py     # Tests del apagado del túnel (procesos de prueba)
 │   └── tunnel_tray_checks.py     # Tests del ícono junto al reloj (túnel de prueba)
@@ -393,7 +393,9 @@ túnel. Las opciones están en el clic derecho:
 | Rojo | Túnel abierto | **Apagar túnel** (cierra también la app) |
 | Gris | Túnel apagado, también si se cerró desde otro lado | **Encender túnel** o **Quitar ícono** |
 
-Mientras el túnel se está abriendo, el ícono también está gris. Windows suele guardar los
+Mientras el túnel se está abriendo, el ícono también está gris. Cloudflare puede tardar
+varios minutos en activar la dirección ([demora conocida](https://github.com/cloudflare/cloudflared/issues/1835)):
+espera a que se ponga rojo, porque apagar y encender empieza la espera de cero. Windows suele guardar los
 íconos nuevos en la flecha **^**; para verlo siempre, arrástralo desde ahí hasta la barra.
 Después de reiniciar la PC, vuelve a aparecer cuando abres `tunnel.bat`.
 
@@ -770,6 +772,8 @@ Esta herramienta ha sido creada con fines educativos y de uso personal.
 - **`tunnel-off.bat` más seguro:** cierra solo el túnel de esta app y avisa si no pudo; antes podía
   cerrar otro programa que hubiera heredado el número de proceso, túneles de otros proyectos o
   todas las ventanas de Windows Terminal.
+- **El túnel espera a Cloudflare:** antes, si la dirección tardaba más de un minuto en activarse,
+  pedía otra y volvía a empezar, sin abrirse nunca (`home_tunnel.py`).
 - **Ícono junto al reloj:** rojo con el túnel abierto y gris con el túnel apagado. Con clic
   derecho se apaga y se vuelve a encender (`scripts/tunnel-tray.ps1`).
 - **Tests:** `facebook_story_checks.py`, `threads_checks.py`, `home_tunnel_checks.py`,
