@@ -69,9 +69,9 @@ import threading
 
 CHECK_SECONDS = 30           # cada cuánto verificar que el túnel siga vivo
 # Cloudflare publica con demora el nombre de cada túnel nuevo: en diciembre de 2026 se
-# vieron hasta 14 minutos (github.com/cloudflare/cloudflared/issues/1835). Pedir otro
+# midieron unos 15 minutos (github.com/cloudflare/cloudflared/issues/1835). Pedir otro
 # túnel antes no ayuda: su nombre también empieza la espera de cero.
-PUBLISH_SECONDS = 20 * 60
+PUBLISH_SECONDS = 60 * 60
 PUBLISH_CHECK_SECONDS = 10
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _URL_FILE = os.path.join(_HERE, '.tunnel_url')
@@ -146,7 +146,7 @@ def _open_tunnel(cloudflared):
 
 def _wait_until_published(proc, url):
     """Espera a que la URL responda por primera vez."""
-    print("Esperando a que Cloudflare active esa dirección. Puede tardar varios minutos: "
+    print("Esperando a que Cloudflare active esa dirección. Puede tardar 15 minutos o más: "
           "no cierres esta ventana.")
     deadline = time.monotonic() + PUBLISH_SECONDS
     while proc.poll() is None and time.monotonic() < deadline:

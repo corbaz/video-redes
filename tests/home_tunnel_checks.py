@@ -127,7 +127,7 @@ class HomeTunnelPublishTests(HomeTunnelCase):
         return module
 
     def test_a_name_that_takes_minutes_keeps_the_same_tunnel(self):
-        self.run_main(lambda proc, age: age >= 14 * 60, 16 * 60)
+        self.run_main(lambda proc, age: age >= 45 * 60, 50 * 60)
         self.assertEqual(len(self.launched), 1)
 
     def test_the_address_is_announced_only_once_it_answers(self):
@@ -149,9 +149,9 @@ class HomeTunnelPublishTests(HomeTunnelCase):
         self.assertEqual(len(self.launched), 1)
 
     def test_a_name_that_is_never_published_is_replaced_in_the_end(self):
-        self.run_main(lambda proc, age: proc is not self.launched[0], 40 * 60)
+        self.run_main(lambda proc, age: proc is not self.launched[0], 90 * 60)
         self.assertEqual(len(self.launched), 2)
-        self.assertGreater(self.launched[1].opened_at, 15 * 60)
+        self.assertGreater(self.launched[1].opened_at, 45 * 60)
 
     def test_cloudflared_closing_while_waiting_is_noticed(self):
         self.run_main(lambda proc, age: False, 130, dies_after=60)

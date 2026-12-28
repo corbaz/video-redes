@@ -394,7 +394,7 @@ túnel. Las opciones están en el clic derecho:
 | Gris | Túnel apagado, también si se cerró desde otro lado | **Encender túnel** o **Quitar ícono** |
 
 Mientras el túnel se está abriendo, el ícono también está gris. Cloudflare puede tardar
-varios minutos en activar la dirección ([demora conocida](https://github.com/cloudflare/cloudflared/issues/1835)):
+15 minutos o más en activar la dirección ([demora conocida](https://github.com/cloudflare/cloudflared/issues/1835)):
 espera a que se ponga rojo, porque apagar y encender empieza la espera de cero. Windows suele guardar los
 íconos nuevos en la flecha **^**; para verlo siempre, arrástralo desde ahí hasta la barra.
 Después de reiniciar la PC, vuelve a aparecer cuando abres `tunnel.bat`.
